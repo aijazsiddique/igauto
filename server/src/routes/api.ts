@@ -78,7 +78,7 @@ export async function apiRoutes(app: FastifyInstance) {
   app.get('/settings', async () => {
     const meta = await getMetaApp();
     return {
-      meta_app: meta ? { app_id: meta.appId, has_secret: true, verify_token: meta.verifyToken } : null,
+      meta_app: meta ? { app_id: meta.appId, has_secret: true, verify_token: meta.verifyToken, login_config_id: meta.loginConfigId } : null,
       urls: urls(),
       webhook_fields: accounts.WEBHOOK_FIELDS,
       outgoing_event_types: [...OUTGOING_EVENT_TYPES, 'flow.started', 'flow.button_clicked', 'automation.failed', 'comment.replied', '*'],
@@ -88,12 +88,17 @@ export async function apiRoutes(app: FastifyInstance) {
   app.put('/settings/meta-app', { preHandler: ownerOnly }, async (req) => {
     const b = body(req);
     const appId = String(b.app_id ?? '').trim();
-    if (!/^\d{5,25}$/.test(appId)) throw new HttpError(400, 'App ID should be the numeric Instagram app ID from your Meta app dashboard');
+    if (!/^\d{5,25}$/.test(appId)) throw new HttpError(400, 'App ID should be the numeric app ID from your Meta app dashboard');
     const secret = b.app_secret ? String(b.app_secret).trim() : undefined;
     if (secret !== undefined && !/^[a-f0-9]{16,64}$/i.test(secret)) throw new HttpError(400, 'App secret looks wrong (expected a hex string)');
-    await saveMetaApp(appId, secret);
+    let configId: string | null | undefined;
+    if (b.login_config_id !== undefined) {
+      configId = String(b.login_config_id ?? '').trim() || null;
+      if (configId && !/^\d{5,25}$/.test(configId)) throw new HttpError(400, 'Login configuration ID should be the number shown as "Configuration ID" in your Meta app');
+    }
+    await saveMetaApp(appId, secret, configId);
     const meta = await getMetaApp();
-    return { app_id: meta!.appId, has_secret: true, verify_token: meta!.verifyToken };
+    return { app_id: meta!.appId, has_secret: true, verify_token: meta!.verifyToken, login_config_id: meta!.loginConfigId };
   });
 
   app.post('/settings/verify-token/rotate', { preHandler: ownerOnly }, async () => ({ verify_token: await rotateVerifyToken() }));

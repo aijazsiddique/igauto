@@ -11,6 +11,8 @@ export interface MockCall {
   path: string;
   query: Record<string, string>;
   body: any;
+  /** true when the request came in on the graph.facebook.com stand-in (/fb prefix) */
+  fb?: boolean;
 }
 
 export interface MockGraph {
@@ -43,8 +45,9 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
       body = Object.fromEntries(new URLSearchParams(raw));
     }
     const query = Object.fromEntries(u.searchParams);
-    const path = u.pathname.replace(/^\/v\d+\.\d+/, '');
-    calls.push({ method: req.method ?? 'GET', path, query, body });
+    const fb = u.pathname.startsWith('/fb/');
+    const path = u.pathname.replace(/^\/fb(?=\/)/, '').replace(/^\/v\d+\.\d+/, '');
+    calls.push({ method: req.method ?? 'GET', path, query, body, fb });
     const json = (code: number, data: unknown) => {
       res.writeHead(code, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
@@ -61,6 +64,27 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
       redirect.searchParams.set('state', query.state ?? '');
       res.writeHead(302, { Location: redirect.toString() + '#_' });
       return res.end();
+    }
+    // ---- Unified login (Facebook Login for Business) ----
+    if (path === '/dialog/oauth') {
+      const redirect = new URL(query.redirect_uri!);
+      redirect.searchParams.set('code', 'mock-fb-code');
+      redirect.searchParams.set('state', query.state ?? '');
+      res.writeHead(302, { Location: redirect.toString() + '#_=_' });
+      return res.end();
+    }
+    if (fb && path === '/oauth/access_token') {
+      if (query.grant_type === 'fb_exchange_token') return json(200, { access_token: 'fb-long-token', token_type: 'bearer', expires_in: 5184000 });
+      if (query.code !== 'mock-fb-code' || !query.client_secret || !query.redirect_uri) return json(400, { error: { message: 'Invalid verification code format.', code: 100 } });
+      return json(200, { access_token: 'system-user-token', token_type: 'bearer' });
+    }
+    if (fb && path === '/me/assigned_instagram_accounts') return json(200, { data: [{ id: state.igId, username: state.username }], paging: { cursors: { after: 'x' } } });
+    if (fb && path === '/me/permissions') return json(200, { data: [{ permission: 'instagram_basic', status: 'granted' }, { permission: 'instagram_manage_messages', status: 'granted' }] });
+    if (fb && path === `/${state.igId}` && req.method === 'GET' && !String(req.headers.authorization ?? '').includes('system-user-token')) {
+      return json(400, { error: { message: 'wrong token', code: 190 } });
+    }
+    if (fb && path === `/${state.igId}` && req.method === 'GET') {
+      return json(200, { id: state.igId, username: state.username, name: 'Demo Shop', profile_picture_url: 'https://example.com/p.jpg', followers_count: 1300, follows_count: 5, media_count: 2 });
     }
     if (path === '/oauth/access_token') {
       return json(200, { access_token: 'short-token', user_id: state.igId, permissions: 'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish' });

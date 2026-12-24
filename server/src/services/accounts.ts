@@ -1,6 +1,17 @@
 import { sql } from '../db.js';
 import { decrypt, encrypt } from '../crypto.js';
-import { GraphError, IgClient, exchangeCode, exchangeLongLived, refreshLongLived } from '../graph.js';
+import {
+  type ApiHost,
+  GraphError,
+  IgClient,
+  exchangeCode,
+  exchangeCodeUnified,
+  exchangeFbLongLived,
+  exchangeLongLived,
+  grantedPermissions,
+  listUnifiedInstagramAccounts,
+  refreshLongLived,
+} from '../graph.js';
 import { getMetaApp, urls } from '../settings.js';
 import { enqueue, registerJob } from '../jobs.js';
 import { emit } from './events.js';
@@ -19,6 +30,7 @@ export interface IgAccountRow {
   account_type: string | null;
   access_token_enc: string;
   token_expires_at: Date | null;
+  api_host: ApiHost;
   scopes: string[];
   status: string;
   status_message: string | null;
@@ -72,7 +84,7 @@ export async function resolveAccount(ref: string): Promise<IgAccountRow> {
 }
 
 export function clientFor(a: IgAccountRow): IgClient {
-  return new IgClient(a.ig_id, decrypt(a.access_token_enc));
+  return new IgClient(a.ig_id, decrypt(a.access_token_enc), a.api_host === 'facebook' ? 'facebook' : 'instagram');
 }
 
 /** Mark account unhealthy when a token error is returned by Graph */
@@ -83,36 +95,87 @@ export async function handleGraphError(a: IgAccountRow, err: unknown) {
   }
 }
 
-/** Complete OAuth: exchange code, fetch profile, store/update account, subscribe webhooks */
-export async function connectWithCode(code: string): Promise<IgAccountRow> {
-  const meta = await getMetaApp();
-  if (!meta) throw new HttpError(400, 'Add your Meta app ID and secret in Settings first');
-  const { oauthRedirectUrl } = urls();
-  const short = await exchangeCode(meta.appId, meta.appSecret, oauthRedirectUrl, code.replace(/#_$/, ''));
-  const long = await exchangeLongLived(meta.appSecret, short.access_token);
-  const tmp = new IgClient('me', long.access_token);
-  const me = await tmp.me();
-  const igId = String(me.user_id ?? short.user_id);
-  const scopes = Array.isArray(short.permissions)
-    ? short.permissions
-    : String(short.permissions ?? '').split(',').filter(Boolean);
-  const expires = new Date(Date.now() + (long.expires_in ?? 60 * 86400) * 1000);
+interface ProfileInput {
+  igId: string;
+  appScopedId: string;
+  me: any;
+  token: string;
+  expires: Date | null;
+  scopes: string[];
+  host: ApiHost;
+}
+
+async function upsertAccount(p: ProfileInput): Promise<IgAccountRow> {
+  const { me } = p;
   const [row] = await sql<IgAccountRow[]>`
     INSERT INTO ig_accounts (ig_id, app_scoped_id, username, name, profile_picture_url, followers_count, media_count,
-      account_type, access_token_enc, token_expires_at, scopes, status, status_message, last_synced_at)
-    VALUES (${igId}, ${String(me.id ?? '')}, ${me.username}, ${me.name ?? null}, ${me.profile_picture_url ?? null},
-      ${me.followers_count ?? null}, ${me.media_count ?? null}, ${me.account_type ?? null}, ${encrypt(long.access_token)},
-      ${expires}, ${scopes}, 'active', NULL, now())
+      account_type, access_token_enc, token_expires_at, scopes, api_host, status, status_message, last_synced_at)
+    VALUES (${p.igId}, ${p.appScopedId}, ${me.username}, ${me.name ?? null}, ${me.profile_picture_url ?? null},
+      ${me.followers_count ?? null}, ${me.media_count ?? null}, ${me.account_type ?? null}, ${encrypt(p.token)},
+      ${p.expires}, ${p.scopes}, ${p.host}, 'active', NULL, now())
     ON CONFLICT (ig_id) DO UPDATE SET
       app_scoped_id = EXCLUDED.app_scoped_id, username = EXCLUDED.username, name = EXCLUDED.name,
       profile_picture_url = EXCLUDED.profile_picture_url, followers_count = EXCLUDED.followers_count,
       media_count = EXCLUDED.media_count, account_type = EXCLUDED.account_type,
       access_token_enc = EXCLUDED.access_token_enc, token_expires_at = EXCLUDED.token_expires_at,
-      scopes = EXCLUDED.scopes, status = 'active', status_message = NULL, last_synced_at = now(), updated_at = now()
+      scopes = EXCLUDED.scopes, api_host = EXCLUDED.api_host, status = 'active', status_message = NULL,
+      last_synced_at = now(), updated_at = now()
     RETURNING *`;
   await subscribeWebhooks(row!).catch((err) => logger.warn({ err: err.message }, 'webhook subscribe failed'));
   await emit({ type: 'account.connected', accountId: row!.id, data: { username: row!.username } });
   return (await getAccount(row!.id))!;
+}
+
+/** Complete OAuth: exchange code, fetch profile(s), store/update account(s), subscribe webhooks */
+export async function connectWithCode(code: string): Promise<IgAccountRow[]> {
+  const meta = await getMetaApp();
+  if (!meta) throw new HttpError(400, 'Add your Meta app ID and secret in Settings first');
+  const { oauthRedirectUrl } = urls();
+  const cleanCode = code.replace(/#_$/, '');
+  if (meta.loginConfigId) return connectUnified(meta.appId, meta.appSecret, oauthRedirectUrl, cleanCode);
+
+  const short = await exchangeCode(meta.appId, meta.appSecret, oauthRedirectUrl, cleanCode);
+  const long = await exchangeLongLived(meta.appSecret, short.access_token);
+  const me = await new IgClient('me', long.access_token).me();
+  const scopes = Array.isArray(short.permissions)
+    ? short.permissions
+    : String(short.permissions ?? '').split(',').filter(Boolean);
+  const row = await upsertAccount({
+    igId: String(me.user_id ?? short.user_id),
+    appScopedId: String(me.id ?? ''),
+    me,
+    token: long.access_token,
+    expires: new Date(Date.now() + (long.expires_in ?? 60 * 86400) * 1000),
+    scopes,
+    host: 'instagram',
+  });
+  return [row];
+}
+
+/** Unified login: one login can share several Instagram accounts; each is stored with the same token. */
+async function connectUnified(appId: string, appSecret: string, redirectUri: string, code: string): Promise<IgAccountRow[]> {
+  let tok = await exchangeCodeUnified(appId, appSecret, redirectUri, code);
+  // System user tokens come back without expires_in and never expire. User tokens are short-lived: make them 60-day.
+  if (tok.expires_in && tok.expires_in < 7 * 86400) {
+    tok = await exchangeFbLongLived(appId, appSecret, tok.access_token).catch(() => tok);
+  }
+  const expires = tok.expires_in ? new Date(Date.now() + tok.expires_in * 1000) : null;
+  const igAccounts = await listUnifiedInstagramAccounts(tok.access_token);
+  if (!igAccounts.length) {
+    throw new HttpError(
+      400,
+      'Meta did not share any Instagram professional account with igauto. Connect again and select your Instagram account on the Meta screen.',
+    );
+  }
+  const scopes = await grantedPermissions(tok.access_token);
+  const rows: IgAccountRow[] = [];
+  for (const acc of igAccounts) {
+    const me = await new IgClient(acc.id, tok.access_token, 'facebook').me();
+    rows.push(
+      await upsertAccount({ igId: acc.id, appScopedId: acc.id, me: { username: acc.username, ...me }, token: tok.access_token, expires, scopes, host: 'facebook' }),
+    );
+  }
+  return rows;
 }
 
 export async function subscribeWebhooks(a: IgAccountRow) {
@@ -145,6 +208,17 @@ export async function syncAccount(id: string) {
 export async function refreshToken(id: string) {
   const a = await getAccount(id);
   try {
+    if (a.api_host === 'facebook') {
+      // System user tokens (no expiry) need nothing. A 60-day user token can be extended while still valid.
+      if (!a.token_expires_at) return;
+      const meta = await getMetaApp();
+      if (!meta) throw new HttpError(400, 'Meta app is not configured');
+      const r = await exchangeFbLongLived(meta.appId, meta.appSecret, decrypt(a.access_token_enc));
+      const expires = r.expires_in ? new Date(Date.now() + r.expires_in * 1000) : null;
+      await sql`UPDATE ig_accounts SET access_token_enc = ${encrypt(r.access_token)}, token_expires_at = ${expires},
+        status = 'active', status_message = NULL, updated_at = now() WHERE id = ${id}`;
+      return;
+    }
     const r = await refreshLongLived(decrypt(a.access_token_enc));
     const expires = new Date(Date.now() + (r.expires_in ?? 60 * 86400) * 1000);
     await sql`UPDATE ig_accounts SET access_token_enc = ${encrypt(r.access_token)}, token_expires_at = ${expires},
@@ -170,7 +244,7 @@ export async function deleteAccount(id: string) {
 registerJob('accounts.refresh_tokens', async () => {
   const rows = await sql<{ id: string }[]>`
     SELECT id FROM ig_accounts WHERE status <> 'disconnected'
-      AND (token_expires_at IS NULL OR token_expires_at < now() + interval '10 days')
+      AND ((token_expires_at IS NULL AND api_host = 'instagram') OR token_expires_at < now() + interval '10 days')
       AND created_at < now() - interval '1 day'`;
   for (const r of rows) {
     try {

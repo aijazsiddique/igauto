@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { sql } from '../db.js';
 import { hmacSha256Hex, randomToken, safeEqual } from '../crypto.js';
 import { getMetaApp, urls } from '../settings.js';
-import { buildAuthorizeUrl } from '../graph.js';
+import { buildAuthorizeUrl, buildUnifiedAuthorizeUrl } from '../graph.js';
 import { connectWithCode } from '../services/accounts.js';
 import { ingestWebhook } from '../services/inbound.js';
 import { logger } from '../logger.js';
@@ -52,7 +52,7 @@ function parseSignedRequest(signed: string, secret: string): any | null {
 export function friendlyOauthError(message: string): string {
   const m = message.toLowerCase();
   if (m.includes('invalid platform app')) {
-    return 'Instagram did not accept the app ID. In Settings > Meta app, use the Instagram app ID and Instagram app secret from your Meta app\'s "API setup with Instagram business login" page, not the Facebook App ID from App settings > Basic.';
+    return 'Instagram did not accept the app ID. If your Meta app\'s Instagram use case shows "API setup with Unified login", fill in the Login configuration ID in Settings > Meta app and use the App ID and App secret from App settings > Basic. Otherwise use the Instagram app ID and secret from "API setup with Instagram business login".';
   }
   if (m.includes('redirect_uri') || m.includes('redirect uri')) {
     return 'Instagram did not accept the redirect URI. Copy the OAuth redirect URI from Settings > Meta app into your Meta app under "Set up Instagram business login", exactly as shown.';
@@ -122,7 +122,12 @@ export async function publicRoutes(app: FastifyInstance) {
     if (!meta) return reply.redirect('/settings?error=' + encodeURIComponent('Add your Meta app ID and secret first'));
     const state = randomToken(24);
     await sql`INSERT INTO oauth_states (state, user_id) VALUES (${state}, ${user.id})`;
-    return reply.redirect(buildAuthorizeUrl(meta.appId, urls().oauthRedirectUrl, state));
+    const redirectUri = urls().oauthRedirectUrl;
+    return reply.redirect(
+      meta.loginConfigId
+        ? buildUnifiedAuthorizeUrl(meta.appId, meta.loginConfigId, redirectUri, state)
+        : buildAuthorizeUrl(meta.appId, redirectUri, state),
+    );
   });
 
   app.get('/oauth/instagram/callback', async (req, reply) => {
@@ -130,14 +135,14 @@ export async function publicRoutes(app: FastifyInstance) {
     const back = (params: Record<string, string>) => reply.redirect('/accounts?' + new URLSearchParams(params).toString());
     if (q.error) {
       const reason = String(q.error_reason ?? q.error);
-      return back({ error: reason === 'user_denied' ? 'The Instagram login was cancelled.' : friendlyOauthError(String(q.error_description ?? reason)) });
+      return back({ error: reason === 'user_denied' ? 'The Instagram login was cancelled.' : friendlyOauthError(String(q.error_description ?? q.error_message ?? reason)) });
     }
     const state = String(q.state ?? '');
     const rows = await sql`DELETE FROM oauth_states WHERE state = ${state} AND created_at > now() - interval '30 minutes' RETURNING user_id`;
     if (!rows.length) return back({ error: 'Login link expired or invalid. Please try connecting again.' });
     try {
-      const acc = await connectWithCode(String(q.code ?? ''));
-      return back({ connected: acc.username });
+      const accs = await connectWithCode(String(q.code ?? ''));
+      return back({ connected: accs.map((a) => a.username).join(',') });
     } catch (err: any) {
       logger.error({ err: err.message, body: err.body }, 'oauth callback failed');
       return back({ error: `Could not connect: ${err.message}` });

@@ -36,6 +36,8 @@ before(async () => {
   process.env.GRAPH_BASE_URL = mock.url;
   process.env.IG_OAUTH_BASE_URL = mock.url;
   process.env.IG_API_BASE_URL = mock.url;
+  process.env.FB_GRAPH_BASE_URL = mock.url + '/fb';
+  process.env.FB_OAUTH_BASE_URL = mock.url + '/fb';
   process.env.PUBLIC_URL = 'https://igauto.test';
   process.env.LOG_LEVEL = 'warn';
   process.env.UPLOAD_DIR = '/tmp/igauto-test-uploads';
@@ -439,4 +441,37 @@ test('token errors mark the account', async () => {
   assert.equal(r.statusCode, 502);
   const [a] = await sql`SELECT status FROM ig_accounts WHERE id = ${accountId}`;
   assert.equal(a.status, 'token_expired');
+});
+
+test('Unified login connects through Facebook Login for Business and then uses graph.facebook.com', async () => {
+  let r = await api('PUT', '/settings/meta-app', { app_id: '1663358541620115', login_config_id: 'abc' });
+  assert.equal(r.statusCode, 400);
+  r = await api('PUT', '/settings/meta-app', { app_id: '1663358541620115', login_config_id: '1731701608350965' });
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.json().login_config_id, '1731701608350965');
+  r = await app.inject({ method: 'GET', url: '/oauth/instagram/start', headers: { cookie } });
+  const auth = new URL(r.headers.location);
+  assert.match(auth.pathname, /\/dialog\/oauth$/);
+  assert.equal(auth.searchParams.get('config_id'), '1731701608350965');
+  assert.equal(auth.searchParams.get('client_id'), '1663358541620115');
+  assert.equal(auth.searchParams.get('redirect_uri'), 'https://igauto.test/oauth/instagram/callback');
+  assert.equal(auth.searchParams.get('scope'), null);
+  mock.reset();
+  r = await app.inject({ method: 'GET', url: `/oauth/instagram/callback?code=mock-fb-code&state=${auth.searchParams.get('state')}`, headers: { cookie } });
+  assert.match(decodeURIComponent(r.headers.location), /connected=demo_shop/);
+  r = await api('GET', '/accounts');
+  const acc = r.json().find((a: any) => a.username === 'demo_shop');
+  assert.equal(acc.api_host, 'facebook');
+  assert.equal(acc.token_expires_at, null, 'system user token does not expire');
+  assert.equal(acc.followers_count, 1300);
+  assert.equal(acc.webhook_subscribed, true);
+  assert.ok(mock.calls.some((c) => c.fb && c.path.endsWith('/subscribed_apps')));
+  // later calls for this account go to graph.facebook.com
+  mock.reset();
+  r = await api('POST', `/accounts/${acc.id}/sync`);
+  assert.equal(r.statusCode, 200);
+  assert.ok(mock.calls.length > 0 && mock.calls.every((c) => c.fb), 'all calls on graph.facebook.com');
+  // switching back to Instagram login clears the configuration ID
+  r = await api('PUT', '/settings/meta-app', { app_id: '1234567890123', login_config_id: '' });
+  assert.equal(r.json().login_config_id, null);
 });

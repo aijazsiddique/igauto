@@ -23,6 +23,9 @@ export const config = {
   graphVersion: process.env.GRAPH_API_VERSION ?? 'v25.0',
   igOauthBase: (process.env.IG_OAUTH_BASE_URL ?? 'https://www.instagram.com').replace(/\/$/, ''),
   igApiBase: (process.env.IG_API_BASE_URL ?? 'https://api.instagram.com').replace(/\/$/, ''),
+  // Unified login (newer Meta apps): Facebook Login for Business + graph.facebook.com
+  fbGraphBase: (process.env.FB_GRAPH_BASE_URL ?? 'https://graph.facebook.com').replace(/\/$/, ''),
+  fbOauthBase: (process.env.FB_OAUTH_BASE_URL ?? 'https://www.facebook.com').replace(/\/$/, ''),
   runWorker: (process.env.RUN_WORKER ?? 'true') !== 'false',
   trustProxy: (process.env.TRUST_PROXY ?? 'true') !== 'false',
   logLevel: process.env.LOG_LEVEL ?? (nodeEnv === 'production' ? 'info' : 'debug'),

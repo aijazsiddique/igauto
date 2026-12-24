@@ -15,6 +15,7 @@ export interface Account {
   webhook_subscribed: boolean;
   automation_enabled: boolean;
   token_expires_at: string | null;
+  api_host?: 'instagram' | 'facebook';
   scopes: string[];
   last_synced_at: string | null;
   created_at: string;

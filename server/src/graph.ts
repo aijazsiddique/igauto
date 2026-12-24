@@ -54,13 +54,20 @@ async function parse(res: Response): Promise<any> {
 
 const TIMEOUT_MS = 20_000;
 
+/** 'instagram' = Instagram API with Instagram login (graph.instagram.com); 'facebook' = Unified login (graph.facebook.com) */
+export type ApiHost = 'instagram' | 'facebook';
+
+function baseFor(host: ApiHost) {
+  return host === 'facebook' ? config.fbGraphBase : config.graphBase;
+}
+
 export async function graphRequest(
   method: 'GET' | 'POST' | 'DELETE',
   path: string,
   token: string,
-  opts: { params?: Params; body?: unknown } = {},
+  opts: { params?: Params; body?: unknown; host?: ApiHost } = {},
 ): Promise<any> {
-  const url = `${config.graphBase}/${config.graphVersion}/${path.replace(/^\//, '')}${qs(opts.params ?? {})}`;
+  const url = `${baseFor(opts.host ?? 'instagram')}/${config.graphVersion}/${path.replace(/^\//, '')}${qs(opts.params ?? {})}`;
   const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   let body: string | undefined;
   if (opts.body !== undefined) {
@@ -73,19 +80,26 @@ export async function graphRequest(
 
 /** Graph client bound to one Instagram account token */
 export class IgClient {
-  constructor(public igId: string, private token: string) {}
+  constructor(public igId: string, private token: string, public host: ApiHost = 'instagram') {}
 
   get(path: string, params?: Params) {
-    return graphRequest('GET', path, this.token, { params });
+    return graphRequest('GET', path, this.token, { params, host: this.host });
   }
   post(path: string, body?: unknown, params?: Params) {
-    return graphRequest('POST', path, this.token, { body, params });
+    return graphRequest('POST', path, this.token, { body, params, host: this.host });
   }
   del(path: string, body?: unknown, params?: Params) {
-    return graphRequest('DELETE', path, this.token, { body, params });
+    return graphRequest('DELETE', path, this.token, { body, params, host: this.host });
   }
 
-  me() {
+  /** Profile of the connected account. Unified login has no /me for the Instagram account, so it reads /{ig-id}. */
+  async me() {
+    if (this.host === 'facebook') {
+      const p = await this.get(this.igId, {
+        fields: 'id,username,name,profile_picture_url,followers_count,follows_count,media_count',
+      });
+      return { ...p, user_id: p.id, account_type: 'BUSINESS' };
+    }
     return this.get('me', {
       fields: 'user_id,username,name,account_type,profile_picture_url,followers_count,follows_count,media_count',
     });
@@ -155,7 +169,7 @@ export class IgClient {
   }
 
   getIceBreakers() {
-    return this.get('me/messenger_profile', { fields: 'ice_breakers', platform: 'instagram' });
+    return this.get(`${this.host === 'facebook' ? this.igId : 'me'}/messenger_profile`, { fields: 'ice_breakers', platform: 'instagram' });
   }
 
   deleteIceBreakers() {
@@ -244,4 +258,78 @@ export async function refreshLongLived(token: string) {
     { signal: AbortSignal.timeout(TIMEOUT_MS) },
   );
   return (await parse(res)) as { access_token: string; token_type: string; expires_in: number };
+}
+
+// ---- OAuth (Unified login: Facebook Login for Business with an Instagram-compatible configuration) ----
+
+export function buildUnifiedAuthorizeUrl(appId: string, configId: string, redirectUri: string, state: string): string {
+  return `${config.fbOauthBase}/${config.graphVersion}/dialog/oauth${qs({
+    client_id: appId,
+    config_id: configId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    override_default_response_type: 'true',
+    prompt: 'login',
+    state,
+  })}`;
+}
+
+export async function exchangeCodeUnified(appId: string, appSecret: string, redirectUri: string, code: string) {
+  const res = await fetch(
+    `${config.fbGraphBase}/${config.graphVersion}/oauth/access_token${qs({ client_id: appId, client_secret: appSecret, redirect_uri: redirectUri, code })}`,
+    { signal: AbortSignal.timeout(TIMEOUT_MS) },
+  );
+  return (await parse(res)) as { access_token: string; token_type?: string; expires_in?: number };
+}
+
+/** Turn a short-lived Facebook user token into a 60-day one. System user tokens never expire and need no exchange. */
+export async function exchangeFbLongLived(appId: string, appSecret: string, token: string) {
+  const res = await fetch(
+    `${config.fbGraphBase}/${config.graphVersion}/oauth/access_token${qs({ grant_type: 'fb_exchange_token', client_id: appId, client_secret: appSecret, fb_exchange_token: token })}`,
+    { signal: AbortSignal.timeout(TIMEOUT_MS) },
+  );
+  return (await parse(res)) as { access_token: string; token_type?: string; expires_in?: number };
+}
+
+/** Instagram professional accounts the Unified login token can act for. */
+export async function listUnifiedInstagramAccounts(token: string): Promise<{ id: string; username?: string }[]> {
+  const found = new Map<string, { id: string; username?: string }>();
+  const collect = async (path: string, params: Params, pick: (row: any) => { id: string; username?: string } | null) => {
+    let after: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const r = await graphRequest('GET', path, token, { host: 'facebook', params: { ...params, limit: 100, after } });
+      for (const row of r?.data ?? []) {
+        const a = pick(row);
+        if (a?.id && !found.has(a.id)) found.set(a.id, a);
+      }
+      after = r?.paging?.next ? r?.paging?.cursors?.after : undefined;
+      if (!after) break;
+    }
+  };
+  let firstError: unknown;
+  try {
+    await collect('me/assigned_instagram_accounts', { fields: 'id,username' }, (row) => ({ id: String(row.id), username: row.username }));
+  } catch (err) {
+    firstError = err;
+  }
+  if (!found.size) {
+    try {
+      await collect('me/accounts', { fields: 'instagram_business_account{id,username}' }, (row) =>
+        row.instagram_business_account ? { id: String(row.instagram_business_account.id), username: row.instagram_business_account.username } : null,
+      );
+    } catch (err) {
+      firstError ??= err;
+    }
+  }
+  if (!found.size && firstError) throw firstError;
+  return [...found.values()];
+}
+
+export async function grantedPermissions(token: string): Promise<string[]> {
+  try {
+    const r = await graphRequest('GET', 'me/permissions', token, { host: 'facebook' });
+    return (r?.data ?? []).filter((p: any) => p.status === 'granted').map((p: any) => String(p.permission));
+  } catch {
+    return [];
+  }
 }

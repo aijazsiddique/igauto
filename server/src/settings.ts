@@ -17,7 +17,11 @@ export interface MetaAppConfig {
   appId: string;
   appSecret: string;
   verifyToken: string;
+  /** Facebook Login for Business configuration ID. When set, accounts connect through Unified login. */
+  loginConfigId: string | null;
 }
+
+type StoredMetaApp = { appId: string; appSecretEnc: string; verifyToken: string; loginConfigId?: string | null };
 
 let cache: { at: number; value: MetaAppConfig | null } | null = null;
 
@@ -28,23 +32,24 @@ export function invalidateMetaCache() {
 /** Returns Meta (Instagram) app credentials, decrypted, or null when not configured. */
 export async function getMetaApp(): Promise<MetaAppConfig | null> {
   if (cache && Date.now() - cache.at < 10_000) return cache.value;
-  const raw = await getSetting<{ appId: string; appSecretEnc: string; verifyToken: string }>('meta_app');
+  const raw = await getSetting<StoredMetaApp>('meta_app');
   let value: MetaAppConfig | null = null;
   if (raw?.appId && raw.appSecretEnc) {
-    value = { appId: raw.appId, appSecret: decrypt(raw.appSecretEnc), verifyToken: raw.verifyToken };
+    value = { appId: raw.appId, appSecret: decrypt(raw.appSecretEnc), verifyToken: raw.verifyToken, loginConfigId: raw.loginConfigId || null };
   }
   cache = { at: Date.now(), value };
   return value;
 }
 
-export async function saveMetaApp(appId: string, appSecret: string | undefined): Promise<void> {
-  const existing = await getSetting<{ appId: string; appSecretEnc: string; verifyToken: string }>('meta_app');
+export async function saveMetaApp(appId: string, appSecret: string | undefined, loginConfigId?: string | null): Promise<void> {
+  const existing = await getSetting<StoredMetaApp>('meta_app');
   const appSecretEnc = appSecret ? encrypt(appSecret) : existing?.appSecretEnc;
   if (!appSecretEnc) throw new Error('App secret is required');
   await setSetting('meta_app', {
     appId,
     appSecretEnc,
     verifyToken: existing?.verifyToken ?? randomToken(24),
+    loginConfigId: loginConfigId === undefined ? (existing?.loginConfigId ?? null) : loginConfigId || null,
   });
   invalidateMetaCache();
 }

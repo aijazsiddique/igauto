@@ -47,11 +47,23 @@ function MetaTab() {
   const { data, isLoading } = useQuery({ queryKey: ['settings'], queryFn: () => api.get('/settings') });
   const [appId, setAppId] = useState('');
   const [secret, setSecret] = useState('');
+  const [mode, setMode] = useState<'unified' | 'instagram'>('unified');
+  const [configId, setConfigId] = useState('');
   useEffect(() => {
-    if (data?.meta_app) setAppId(data.meta_app.app_id);
+    if (data?.meta_app) {
+      setAppId(data.meta_app.app_id);
+      setConfigId(data.meta_app.login_config_id ?? '');
+      setMode(data.meta_app.login_config_id ? 'unified' : 'instagram');
+    }
   }, [data]);
+  const unified = mode === 'unified';
   const save = useMutation({
-    mutationFn: () => api.put('/settings/meta-app', { app_id: appId.trim(), app_secret: secret.trim() || undefined }),
+    mutationFn: () =>
+      api.put('/settings/meta-app', {
+        app_id: appId.trim(),
+        app_secret: secret.trim() || undefined,
+        login_config_id: unified ? configId.trim() : '',
+      }),
     onSuccess: () => {
       setSecret('');
       qc.invalidateQueries({ queryKey: ['settings'] });
@@ -77,23 +89,51 @@ function MetaTab() {
           save.mutate();
         }}
       >
-        <div className="font-semibold mb-1">Instagram app credentials</div>
-        <p className="text-xs text-muted mb-4">
-          In your Meta app dashboard open Use cases, then "Manage messaging &amp; content on Instagram" (older apps: Instagram product), then "API setup with Instagram business login". Copy the Instagram app ID and Instagram app secret shown there.
+        <div className="font-semibold mb-1">Meta app credentials</div>
+        <p className="text-xs text-muted mb-3">
+          In your Meta app open Use cases, then "Manage messaging &amp; content on Instagram". The page names the login type your app uses.
         </p>
-        <Field label="Instagram app ID (from Instagram > API setup)" hint="Not the App ID at the top of the Meta dashboard or in App settings > Basic. Using that one gives Instagram's error &quot;Invalid platform app&quot;.">
-          <input className="input font-mono" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="1234567890123456" required />
+        <Field label="Login type">
+          <div className="flex flex-col gap-1.5 text-sm">
+            <label className="flex items-start gap-2">
+              <input type="radio" name="mode" className="mt-1" checked={unified} onChange={() => setMode('unified')} />
+              <span><b>Unified login</b> (newer apps: the page says "API setup with Unified login")</span>
+            </label>
+            <label className="flex items-start gap-2">
+              <input type="radio" name="mode" className="mt-1" checked={!unified} onChange={() => setMode('instagram')} />
+              <span><b>Instagram login</b> (older apps: the page says "API setup with Instagram business login")</span>
+            </label>
+          </div>
         </Field>
-        <Field label="Instagram app secret (from the same page)" hint={data.meta_app ? 'Saved and encrypted. Leave empty to keep it.' : 'Stored encrypted. It is never shown again.'}>
-          <input className="input font-mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={data.meta_app ? '••••••••••••' : ''} required={!data.meta_app} />
-        </Field>
+        {unified ? (
+          <>
+            <Field label="App ID (App settings > Basic)" hint="The App ID shown at the top of your Meta app dashboard.">
+              <input className="input font-mono" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="1234567890123456" required />
+            </Field>
+            <Field label="App secret (App settings > Basic)" hint={data.meta_app ? 'Saved and encrypted. Leave empty to keep it.' : 'Stored encrypted. It is never shown again.'}>
+              <input className="input font-mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={data.meta_app ? '••••••••••••' : ''} required={!data.meta_app} />
+            </Field>
+            <Field label="Login configuration ID" hint={'From "API setup with Unified login" > Configure your app. Pick a configuration marked "Instagram Login Compatible".'}>
+              <input className="input font-mono" value={configId} onChange={(e) => setConfigId(e.target.value)} placeholder="1234567890123456" required />
+            </Field>
+          </>
+        ) : (
+          <>
+            <Field label="Instagram app ID (from Instagram > API setup)" hint="Not the App ID at the top of the Meta dashboard or in App settings > Basic. Using that one gives Instagram's error &quot;Invalid platform app&quot;.">
+              <input className="input font-mono" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="1234567890123456" required />
+            </Field>
+            <Field label="Instagram app secret (from the same page)" hint={data.meta_app ? 'Saved and encrypted. Leave empty to keep it.' : 'Stored encrypted. It is never shown again.'}>
+              <input className="input font-mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={data.meta_app ? '••••••••••••' : ''} required={!data.meta_app} />
+            </Field>
+          </>
+        )}
         <button className="btn-primary" disabled={save.isPending}>Save</button>
         {data.meta_app && <Badge tone="green">configured</Badge>}
       </form>
       <div className="card p-5 lg:col-span-3 space-y-4">
         <div className="font-semibold">Paste these into your Meta app</div>
-        <Field label="OAuth redirect URI (Instagram > Business login settings)"><CopyField value={u.oauthRedirectUrl} /></Field>
-        <Field label="Webhook callback URL (Instagram > Configure webhooks)"><CopyField value={u.webhookUrl} /></Field>
+        <Field label={unified ? 'OAuth redirect URI (Unified login > Redirect URL)' : 'OAuth redirect URI (Instagram > Business login settings)'}><CopyField value={u.oauthRedirectUrl} /></Field>
+        <Field label={unified ? 'Webhook callback URL (Unified login > Configure webhooks)' : 'Webhook callback URL (Instagram > Configure webhooks)'}><CopyField value={u.webhookUrl} /></Field>
         <Field label="Webhook verify token" hint={<button type="button" className="underline" onClick={() => rotate.mutate()}>Create a new token</button>}>
           {data.meta_app ? <CopyField value={data.meta_app.verify_token} secret /> : <p className="text-sm text-muted">Save your app first.</p>}
         </Field>
@@ -108,9 +148,10 @@ function MetaTab() {
         <details className="text-sm">
           <summary className="cursor-pointer font-medium">Step-by-step Meta app setup</summary>
           <ol className="list-decimal pl-5 mt-2 space-y-1.5 text-muted">
-            <li>Go to developers.facebook.com, My Apps, Create app. Pick the use case "Manage messaging &amp; content on Instagram" (older flow: app type Business, then add the Instagram product).</li>
-            <li>Open the use case, then "API setup with Instagram business login". Copy the Instagram app ID and Instagram app secret from that page (not the Facebook App ID) into the form on the left.</li>
-            <li>Under "Set up Instagram business login", add the OAuth redirect URI shown above.</li>
+            <li>Go to developers.facebook.com, My Apps, and open your app (or Create app with the use case "Manage messaging &amp; content on Instagram").</li>
+            <li>Open Use cases, then that Instagram use case. If you see "API setup with Unified login", choose Unified login on the left. If you see "API setup with Instagram business login", choose Instagram login.</li>
+            <li>Unified login: under "Configure your app" pick or create a configuration marked "Instagram Login Compatible" and copy its Configuration ID. Register the OAuth redirect URI above under Redirect URL. Copy the App ID and App secret from App settings &gt; Basic.</li>
+            <li>Instagram login: copy the Instagram app ID and Instagram app secret from "API setup with Instagram business login", and add the OAuth redirect URI under "Set up Instagram business login".</li>
             <li>Under "Configure webhooks", paste the callback URL and verify token, click Verify and save, then subscribe to the fields shown above.</li>
             <li>In App settings, add the privacy policy, deauthorize and data deletion URLs.</li>
             <li>While the app is in Development mode, add each Instagram account as an Instagram tester (App roles) and accept the invite in Instagram. Then click Connect account on the Accounts page.</li>

@@ -16,7 +16,7 @@ export function AccountsPage() {
   useEffect(() => {
     const c = params.get('connected');
     const e = params.get('error');
-    if (c) toast.ok(`Connected @${c}`);
+    if (c) toast.ok(`Connected ${c.split(',').map((u) => '@' + u.trim().replace(/^@/, '')).join(', ')}`);
     if (e) toast.error(e);
     if (c || e) {
       setParams({}, { replace: true });
@@ -45,7 +45,7 @@ export function AccountsPage() {
     <div>
       <PageHeader
         title="Instagram accounts"
-        subtitle="Connect Instagram professional (business or creator) accounts. Each one is connected with Instagram's official login."
+        subtitle="Connect Instagram professional (business or creator) accounts. Each one is connected with Meta's official login."
         actions={
           configured ? (
             <a href="/oauth/instagram/start" className="btn-accent">
@@ -89,11 +89,11 @@ export function AccountsPage() {
                 <dt className="text-muted">Webhooks</dt>
                 <dd>{a.webhook_subscribed ? <Badge tone="green">subscribed</Badge> : <Badge tone="amber">not subscribed</Badge>}</dd>
                 <dt className="text-muted">Token renews by</dt>
-                <dd>{fmtDate(a.token_expires_at)}</dd>
+                <dd>{a.token_expires_at ? fmtDate(a.token_expires_at) : a.api_host === 'facebook' ? 'does not expire' : '—'}</dd>
                 <dt className="text-muted">Instagram ID</dt>
                 <dd className="font-mono">{a.ig_id}</dd>
                 <dt className="text-muted">Permissions</dt>
-                <dd className="truncate" title={a.scopes.join(', ')}>{a.scopes.length ? a.scopes.map((s) => s.replace('instagram_business_', '')).join(', ') : '—'}</dd>
+                <dd className="truncate" title={a.scopes.join(', ')}>{a.scopes.length ? a.scopes.map((s) => s.replace('instagram_business_', '').replace('instagram_', '')).join(', ') : '—'}</dd>
               </dl>
               <div className="flex items-center justify-between mt-4 pt-4 border-t border-line">
                 <Toggle checked={a.automation_enabled} onChange={(on) => toggle.mutate({ id: a.id, on })} label="Automations on" />
