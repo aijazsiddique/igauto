@@ -30,6 +30,16 @@ export async function buildApp(): Promise<FastifyInstance> {
     loggerInstance: logger as any,
     trustProxy: config.trustProxy,
     bodyLimit: 2 * 1024 * 1024,
+    disableRequestLogging: true,
+  });
+
+  // One log line per request, without query strings (OAuth codes) and without health checks or static assets
+  app.addHook('onResponse', (req, reply, done) => {
+    const path = req.url.split('?')[0]!;
+    if (path !== '/healthz' && !path.startsWith('/assets/')) {
+      req.log.info({ method: req.method, path, status: reply.statusCode, ms: Math.round(reply.elapsedTime) }, 'request');
+    }
+    done();
   });
 
   // Keep raw body for webhook signature verification

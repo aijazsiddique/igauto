@@ -26,8 +26,18 @@ async function main() {
   }
   logger.info({ url: config.publicUrl }, 'igauto started');
   if (config.setupCode) {
-    const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM users`;
-    if (r!.n === 0) logger.warn(`No owner account yet. First-run setup code: ${config.setupCode}`);
+    // Repeat the setup code in the log (every 10 minutes) until the owner account exists
+    const announce = async () => {
+      const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM users`;
+      if (r!.n === 0) logger.warn(`No owner account yet. First-run setup code: ${config.setupCode}`);
+      return r!.n === 0;
+    };
+    if (await announce()) {
+      const timer = setInterval(() => {
+        announce().then((stillNeeded) => { if (!stillNeeded) clearInterval(timer); }).catch(() => {});
+      }, 10 * 60_000);
+      timer.unref();
+    }
   }
 
   const shutdown = async (sig: string) => {
