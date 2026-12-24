@@ -34,3 +34,11 @@ until App Review (instagram_business_* permissions, Advanced Access) and Busines
 ## Run locally
 Postgres DB `igauto` (user/pass igauto) and `igauto_test` for tests. `npm install`, `npm run build`, `npm test`.
 Dev: `npm run dev:server` + `npm run dev:web`.
+
+## Competitor outlier tracker (2026-12-24, commit ea4e103)
+- Live on https://igauto.aijaz.cloud (Competitors page, Settings > Competitors & Apify, 10 MCP tools). 30/30 tests pass.
+- Test copy: https://igauto-test.aijaz.cloud (Docker project igauto-staging, own DB; config copied once from production).
+  Update it: push to branch `competitors`, then Start Docker Manager project `igauto-staging-deployer`.
+- Live check on the test copy (official API only): @natgeo, @money_lied, @salarysplit, @twomoves.money read through
+  Business Discovery, 105 posts, 17 outliers, view_count supported.
+- Apify path tested with a fake Apify server only; needs Aijaz's Apify token in Settings for a live run.
