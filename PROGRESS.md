@@ -15,8 +15,9 @@ Official Instagram API with Instagram Login only. Full feature list and setup: R
       Scripts kept in e2e/ (seed.sh, simulate.mjs, smoke.mjs, interact.mjs).
 - [x] Docker: runtime image + docker-compose (app + postgres) started and passed /healthz in the sandbox.
       Full `docker build` could not run npm inside the sandbox's containers (no registry access there); it should work on a normal VPS.
-- [ ] Deploy to the VPS (next session, with the Hostinger tools)
-- [ ] Real-browser test on https://igauto.aijaz.cloud after deploy (Aijaz has to create his own owner password; never type it for him)
+- [x] Deployed 2026-12-24: https://igauto.aijaz.cloud live (Docker project igauto in /docker/igauto; Caddy route added with graceful reload; repo github.com/aijazsiddique/igauto, public)
+- [~] Real-browser test on the live site: health check, setup page (asks for setup code), privacy page OK; other sites on the VPS still up. Logged-in pages wait for Aijaz's owner account (never type his password).
+- Update flow: push to main on GitHub, then Start/Restart Docker Manager project igauto-deployer.
 
 ## Deploy plan for the next session
 1. Look at the VPS first: what already runs (docker ps, nginx/caddy/traefik on 80/443, n8n?). Do not stop or replace existing services; ask Aijaz before anything that changes them.
