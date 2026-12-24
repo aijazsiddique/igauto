@@ -18,6 +18,8 @@ import * as insights from '../services/insights.js';
 import * as media from '../services/media.js';
 import { OUTGOING_EVENT_TYPES, emit } from '../services/events.js';
 import { enqueue } from '../jobs.js';
+import * as competitors from '../services/competitors.js';
+import * as apify from '../services/apify.js';
 
 export type Principal = { kind: 'user'; userId: string; role: string } | { kind: 'api_key'; keyId: string };
 
@@ -382,6 +384,66 @@ export async function apiRoutes(app: FastifyInstance) {
     }, { maxAttempts: 1 });
     return { ok: true };
   });
+
+
+  // ---------------- Apify settings (only for the competitor tracker) ----------------
+  app.get('/settings/apify', async () => apify.publicApifySettings());
+  app.put('/settings/apify', { preHandler: ownerOnly }, async (req) => {
+    const b = body(req);
+    const patch: any = {};
+    if (b.token !== undefined) {
+      const t = b.token === null ? null : String(b.token).trim();
+      if (t && !/^[A-Za-z0-9_-]{20,120}$/.test(t)) throw new HttpError(400, 'That does not look like an Apify API token (Settings > API & Integrations in Apify)');
+      patch.token = t || null;
+    }
+    for (const k of ['actorId', 'maxChargePerRunUsd', 'monthlyBudgetUsd', 'useForDiscovery', 'useForScanFallback']) {
+      const snake = k.replace(/[A-Z]/g, (m) => '_' + m.toLowerCase());
+      if (b[k] !== undefined) patch[k] = b[k];
+      else if (b[snake] !== undefined) patch[k] = b[snake];
+    }
+    return apify.saveApifySettings(patch);
+  });
+  app.post('/settings/apify/test', { preHandler: ownerOnly }, async (req) => {
+    const t = body(req).token ? String(body(req).token).trim() : undefined;
+    return apify.testToken(t);
+  });
+
+  // ---------------- Competitor tracker ----------------
+  app.get('/competitors/niches', async () => competitors.listNiches());
+  app.post('/competitors/niches', async (req) => {
+    const b = body(req);
+    const usernames = Array.isArray(b.usernames) ? b.usernames.map(String) : typeof b.usernames === 'string' ? b.usernames.split(/[\s,]+/) : [];
+    return competitors.createNiche(b, { discover: b.discover !== false, usernames });
+  });
+  app.get('/competitors/niches/:id', async (req) => competitors.getNicheDetail(id(req)));
+  app.patch('/competitors/niches/:id', async (req) => competitors.updateNiche(id(req), body(req)));
+  app.delete('/competitors/niches/:id', async (req) => competitors.deleteNiche(id(req)));
+  app.post('/competitors/niches/:id/discover', async (req) => competitors.requestDiscovery(id(req), 'manual'));
+  app.post('/competitors/niches/:id/scan', async (req) => competitors.requestScan(id(req), 'manual'));
+  app.post('/competitors/niches/:id/rescore', async (req) => ({ outliers: await competitors.rescoreNiche(id(req)) }));
+  app.get('/competitors/niches/:id/competitors', async (req) => competitors.listCompetitors(id(req)));
+  app.post('/competitors/niches/:id/competitors', async (req) => {
+    const b = body(req);
+    const list = Array.isArray(b.usernames) ? b.usernames.map(String) : String(b.usernames ?? '').split(/[\s,]+/);
+    const r = await competitors.addCompetitors(id(req), list, 'manual');
+    if (r.added.length && b.scan !== false) await competitors.requestScan(id(req), 'manual');
+    return r;
+  });
+  app.patch('/competitors/:id', async (req) => competitors.updateCompetitor(id(req), body(req)));
+  app.delete('/competitors/:id', async (req) => competitors.deleteCompetitor(id(req)));
+  app.get('/competitors/posts', async (req) => {
+    const x = q(req);
+    return competitors.listPosts({
+      nicheId: optUuid(x.niche_id),
+      competitorId: optUuid(x.competitor_id),
+      outliersOnly: x.outliers === 'true' || x.outliers === '1',
+      sinceDays: x.since_days ? Number(x.since_days) : undefined,
+      minScore: x.min_score ? Number(x.min_score) : undefined,
+      limit: Number(x.limit ?? 60),
+      sort: x.sort,
+    });
+  });
+  app.get('/competitors/scans', async (req) => competitors.listScans(optUuid(q(req).niche_id), Number(q(req).limit ?? 20)));
 
   // ---------------- Logs ----------------
   app.get('/logs/webhook-events', async (req) => sql`

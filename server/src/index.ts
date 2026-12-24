@@ -5,12 +5,14 @@ import { buildApp } from './app.js';
 import { enqueue, registerJob, startWorker, stopWorker } from './jobs.js';
 import { closeDb, sql } from './db.js';
 import { cleanupSessions } from './services/auth.js';
+import './services/competitors.js';
 
 registerJob('maintenance.daily', async () => {
   await cleanupSessions();
   await sql`DELETE FROM webhook_events WHERE received_at < now() - interval '30 days'`;
   await sql`DELETE FROM jobs WHERE status IN ('done') AND finished_at < now() - interval '3 days'`;
   await sql`DELETE FROM jobs WHERE status IN ('failed') AND finished_at < now() - interval '30 days'`;
+  await sql`DELETE FROM competitor_scans WHERE started_at < now() - interval '180 days'`;
   await sql`DELETE FROM flow_runs WHERE status IN ('done','cancelled','failed') AND updated_at < now() - interval '90 days'`;
   await enqueue('maintenance.daily', {}, { delayMs: 24 * 3600_000, dedupeKey: 'maintenance.daily' });
 });
@@ -23,6 +25,7 @@ async function main() {
     startWorker();
     await enqueue('maintenance.daily', {}, { delayMs: 60_000, dedupeKey: 'maintenance.daily' });
     await enqueue('accounts.refresh_tokens', {}, { delayMs: 5 * 60_000, dedupeKey: 'accounts.refresh_tokens' });
+    await enqueue('competitors.tick', {}, { delayMs: 30_000, dedupeKey: 'competitors.tick' });
   }
   logger.info({ url: config.publicUrl }, 'igauto started');
   if (config.setupCode) {

@@ -18,6 +18,7 @@ import { PostsPage } from './pages/Posts';
 import { CommentsPage } from './pages/Comments';
 import { AnalyticsPage } from './pages/Analytics';
 import { SettingsPage } from './pages/Settings';
+import { CompetitorsPage } from './pages/Competitors';
 
 export function App() {
   const qc = useQueryClient();
@@ -63,6 +64,7 @@ export function App() {
           <Route path="/posts" element={<PostsPage />} />
           <Route path="/comments" element={<CommentsPage />} />
           <Route path="/analytics" element={<AnalyticsPage />} />
+          <Route path="/competitors" element={<CompetitorsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
           <Route path="/setup" element={<Navigate to="/" replace />} />

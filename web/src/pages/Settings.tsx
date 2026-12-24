@@ -8,6 +8,7 @@ import { Badge, CopyField, Field, Loading, Modal, PageHeader, Tabs, Toggle, stat
 const TABS = [
   { id: 'meta', label: 'Meta app' },
   { id: 'api', label: 'API & MCP' },
+  { id: 'competitors', label: 'Competitors & Apify' },
   { id: 'webhooks', label: 'Outgoing webhooks' },
   { id: 'data', label: 'Tags & fields' },
   { id: 'team', label: 'Team & password' },
@@ -33,6 +34,7 @@ export function SettingsPage() {
       <Tabs tabs={TABS} value={tab} onChange={(id) => setParams({ tab: id })} />
       {tab === 'meta' && <MetaTab />}
       {tab === 'api' && <ApiTab />}
+      {tab === 'competitors' && <ApifyTab />}
       {tab === 'webhooks' && <WebhooksTab />}
       {tab === 'data' && <DataTab />}
       {tab === 'team' && <TeamTab />}
@@ -449,6 +451,73 @@ function LogsTab() {
       <Modal open={!!detail} onClose={() => setDetail(null)} title="Webhook payload" wide>
         <pre className="text-xs font-mono bg-paper p-3 rounded-lg overflow-auto max-h-[60vh]">{JSON.stringify(detail, null, 2)}</pre>
       </Modal>
+    </div>
+  );
+}
+
+function ApifyTab() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { data, isLoading } = useQuery({ queryKey: ['apify-settings'], queryFn: () => api.get('/settings/apify') });
+  const [token, setToken] = useState('');
+  const [f, setF] = useState<any>(null);
+  useEffect(() => {
+    if (data) setF({ actorId: data.actorId, maxChargePerRunUsd: data.maxChargePerRunUsd, monthlyBudgetUsd: data.monthlyBudgetUsd, useForDiscovery: data.useForDiscovery, useForScanFallback: data.useForScanFallback });
+  }, [data]);
+  const save = useMutation({
+    mutationFn: () => api.put('/settings/apify', { ...f, maxChargePerRunUsd: Number(f.maxChargePerRunUsd), monthlyBudgetUsd: Number(f.monthlyBudgetUsd), ...(token.trim() ? { token: token.trim() } : {}) }),
+    onSuccess: () => {
+      setToken('');
+      qc.invalidateQueries({ queryKey: ['apify-settings'] });
+      toast.ok('Saved');
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const test = useMutation({
+    mutationFn: () => api.post('/settings/apify/test', token.trim() ? { token: token.trim() } : {}),
+    onSuccess: (r: any) => toast.ok(`Apify token works (account ${r.username ?? 'ok'}${r.plan ? `, ${r.plan} plan` : ''})`),
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const remove = useMutation({
+    mutationFn: () => api.put('/settings/apify', { token: null }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['apify-settings'] });
+      toast.ok('Apify token removed');
+    },
+  });
+  if (isLoading || !f) return <Loading />;
+  return (
+    <div className="grid lg:grid-cols-5 gap-5">
+      <form className="card p-5 lg:col-span-3 self-start" onSubmit={(e: FormEvent) => { e.preventDefault(); save.mutate(); }}>
+        <div className="font-semibold mb-1">Apify</div>
+        <p className="text-xs text-muted mb-3">
+          Apify is used only where Meta's official API can't help: to search Instagram for pages in a niche, and to read pages that are personal accounts.
+          Apify charges your Apify account for these runs; the limits below cap what igauto spends.
+        </p>
+        <Field label="Apify API token" hint={data.has_token ? <>Saved and encrypted (ends {data.token_hint}). Leave empty to keep it. <button type="button" className="underline text-bad" onClick={() => confirm('Remove the Apify token?') && remove.mutate()}>Remove</button></> : 'In Apify: Settings > API & Integrations > Personal API tokens.'}>
+          <input className="input font-mono" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder={data.has_token ? '••••••••••••' : 'apify_api_…'} />
+        </Field>
+        <div className="grid sm:grid-cols-3 gap-x-4">
+          <Field label="Actor" hint="Default: apify~instagram-scraper"><input className="input font-mono text-xs" value={f.actorId} onChange={(e) => setF({ ...f, actorId: e.target.value })} /></Field>
+          <Field label="Max cost per run (USD)"><input className="input" type="number" step="0.05" min={0} value={f.maxChargePerRunUsd} onChange={(e) => setF({ ...f, maxChargePerRunUsd: e.target.value })} /></Field>
+          <Field label="Monthly budget (USD)" hint={`Used this month: $${Number(data.spent_this_month_usd).toFixed(2)}`}><input className="input" type="number" step="1" min={0} value={f.monthlyBudgetUsd} onChange={(e) => setF({ ...f, monthlyBudgetUsd: e.target.value })} /></Field>
+        </div>
+        <div className="flex flex-col gap-2 mb-4">
+          <Toggle checked={f.useForDiscovery} onChange={(v) => setF({ ...f, useForDiscovery: v })} label="Use Apify to find competitors in a niche" />
+          <Toggle checked={f.useForScanFallback} onChange={(v) => setF({ ...f, useForScanFallback: v })} label="Use Apify to read pages the official API can't (personal accounts)" />
+        </div>
+        <div className="flex gap-2">
+          <button className="btn-primary" disabled={save.isPending}>Save</button>
+          <button type="button" className="btn-outline" disabled={test.isPending || (!token.trim() && !data.has_token)} onClick={() => test.mutate()}>Test token</button>
+          {data.has_token && <Badge tone="green">configured</Badge>}
+        </div>
+      </form>
+      <div className="card p-5 lg:col-span-2 self-start text-sm space-y-2">
+        <div className="font-semibold">What uses what</div>
+        <p><b>Meta's official API (free):</b> reading the profile and latest posts of competitors that are business or creator accounts (Business Discovery). It needs one of your accounts connected with Unified login. Scans pause 2 seconds between pages, and if Meta's rate limit is reached they stop and retry an hour later.</p>
+        <p><b>Apify (paid, your account):</b> searching Instagram by keyword or hashtag to find pages for a niche, and reading pages that are personal accounts. Each run is capped at the max cost above, and runs stop once the monthly budget is used.</p>
+        <p className="text-muted">Adding competitor usernames by hand never uses Apify. Scan history on the Competitors page shows every run and its cost.</p>
+      </div>
     </div>
   );
 }

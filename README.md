@@ -18,7 +18,8 @@ It uses only Meta's official **Instagram API with Instagram Login** (graph.insta
 - **Comments**: live feed from webhooks, browse by post, reply, hide/unhide, delete.
 - **Analytics**: messages, comments, triggers, clicks, new contacts per day, top automations, plus Instagram account insights (reach, views, profile views, interactions, follower growth).
 - **Outgoing webhooks** (n8n, Make, Zapier…) for message/comment/contact/flow/post events, HMAC-signed.
-- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 40 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, plus `get_flow_guide` documentation.
+- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 50 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, competitor tracker, plus `get_flow_guide` documentation.
+- **Competitor outlier tracker** (Competitors page): pick a niche and how many competitor pages to track. igauto finds pages (Apify) or uses usernames you add, reads their latest posts on the days and hour you choose, and flags outlier posts: views (Reels/videos) or likes + comments at least N times (default 3) that page's median. Every post is saved with caption, hashtags, mentions, counts, permalink and media links.
 - Logs of incoming webhooks and background jobs, daily cleanup, Postgres-backed job queue with retries.
 
 ## Instagram rules the app follows
@@ -67,6 +68,26 @@ claude mcp add --transport http igauto https://igauto.aijaz.cloud/mcp --header "
 ```
 
 The agent should start with the `get_flow_guide` tool, which documents the flow graph and automation formats.
+
+## Competitor tracker: official API vs Apify
+
+| Job | How |
+| --- | --- |
+| Read a business or creator page's profile and latest posts | Meta's official **Business Discovery** API (free). Needs one connected account with **Unified login** (graph.facebook.com). Pages are read 2 seconds apart; on Meta's rate limit the scan stops and the rest is retried an hour later. |
+| Find pages in a niche (keyword or hashtag search) | **Apify** (`apify~instagram-scraper`). Meta's API cannot search Instagram by niche. |
+| Read a personal (non-business) page | **Apify**, batched into one run per scan, only when Business Discovery can't read the page. |
+| Add pages by username | Free, no Apify. |
+
+Set the Apify API token, actor, max cost per run and monthly budget in Settings → Competitors & Apify. The token is stored
+encrypted. Apify runs are capped per run (`maxTotalChargeUsd`) and stop once the month's tracked spend reaches the budget.
+Scan history shows every run with its Meta API calls and Apify cost.
+
+MCP tools: `list_competitor_niches`, `create_competitor_niche`, `update_competitor_niche`, `list_competitors`,
+`add_competitors`, `remove_competitor`, `get_outlier_posts` (permalinks, captions, counts, outlier score),
+`scan_competitors_now`, `find_more_competitors`, `list_competitor_scans`.
+
+Test copy: `deploy/staging-deployer-compose.yml` + `deploy/staging-deploy.sh` build a separate copy at
+https://igauto-test.aijaz.cloud with its own database and the production configuration copied once.
 
 ## Development
 

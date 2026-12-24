@@ -1,0 +1,31 @@
+# Hostinger Docker Manager project "igauto-staging-deployer".
+# Each run (Start/Restart) pulls BRANCH of the public repo and builds the test copy at https://igauto-test.aijaz.cloud
+# (see deploy/staging-deploy.sh), runs the live competitor check for CHECK_USERNAMES, then exits.
+services:
+  deployer:
+    image: docker:27-cli
+    restart: "no"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /docker:/docker
+    environment:
+      REPO: https://github.com/aijazsiddique/igauto.git
+      BRANCH: competitors
+      CHECK_USERNAMES: ""
+      COPY_CONFIG: "0"
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        apk add --no-cache -q git python3 openssl bash curl >/dev/null
+        SRC=/docker/igauto-staging-deployer/src
+        if [ -d $$SRC/.git ]; then
+          git -C $$SRC fetch -q --depth 1 origin $$BRANCH
+          git -C $$SRC reset -q --hard FETCH_HEAD
+        else
+          mkdir -p /docker/igauto-staging-deployer
+          git clone -q --depth 1 -b $$BRANCH "$$REPO" $$SRC
+        fi
+        echo "Deploying $$BRANCH at $$(git -C $$SRC rev-parse --short HEAD) to the test copy"
+        SRC=$$SRC bash $$SRC/deploy/staging-deploy.sh

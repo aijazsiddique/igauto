@@ -47,6 +47,17 @@ export class RetryLater extends Error {
   }
 }
 
+/** Put a job back in the queue. If an equal job (same dedupe key) was queued meanwhile, this one is dropped instead. */
+async function backToPending(id: string, msg: string, delayMs: number, keepAttempts: boolean) {
+  try {
+    await sql`UPDATE jobs SET status = 'pending', attempts = attempts - ${keepAttempts ? 1 : 0},
+      run_at = now() + ${delayMs + ' milliseconds'}::interval, last_error = ${msg} WHERE id = ${id}`;
+  } catch (err: any) {
+    if (err?.code !== '23505') throw err;
+    await sql`UPDATE jobs SET status = 'done', finished_at = now(), last_error = ${msg + ' (superseded by a newer queued job)'} WHERE id = ${id}`;
+  }
+}
+
 async function runOne(): Promise<boolean> {
   const job = await claim();
   if (!job) return false;
@@ -59,13 +70,13 @@ async function runOne(): Promise<boolean> {
     const msg = String(err?.message ?? err).slice(0, 2000);
     if (err instanceof RetryLater) {
       // does not count as a failed attempt
-      await sql`UPDATE jobs SET status = 'pending', attempts = attempts - 1, run_at = now() + ${err.delayMs + ' milliseconds'}::interval, last_error = ${msg} WHERE id = ${job.id}`;
+      await backToPending(job.id, msg, err.delayMs, true);
     } else if (job.attempts >= job.max_attempts) {
       logger.error({ jobId: job.id, type: job.type, err: msg }, 'job failed permanently');
       await sql`UPDATE jobs SET status = 'failed', finished_at = now(), last_error = ${msg} WHERE id = ${job.id}`;
     } else {
       logger.warn({ jobId: job.id, type: job.type, err: msg, attempt: job.attempts }, 'job failed, will retry');
-      await sql`UPDATE jobs SET status = 'pending', run_at = now() + ${backoffMs(job.attempts) + ' milliseconds'}::interval, last_error = ${msg} WHERE id = ${job.id}`;
+      await backToPending(job.id, msg, backoffMs(job.attempts), false);
     }
   }
   return true;
@@ -110,7 +121,9 @@ async function loop() {
 
 /** Recover jobs stuck in running (crashed worker) */
 async function recoverStale() {
-  await sql`UPDATE jobs SET status = 'pending', locked_at = NULL WHERE status = 'running' AND locked_at < now() - interval '10 minutes'`;
+  await sql`UPDATE jobs j SET status = 'pending', locked_at = NULL WHERE j.status = 'running' AND j.locked_at < now() - interval '10 minutes'
+    AND (j.dedupe_key IS NULL OR NOT EXISTS (SELECT 1 FROM jobs p WHERE p.status = 'pending' AND p.dedupe_key = j.dedupe_key))`;
+  await sql`UPDATE jobs SET status = 'failed', finished_at = now(), last_error = 'worker stopped while running' WHERE status = 'running' AND locked_at < now() - interval '10 minutes'`;
 }
 
 export function startWorker() {

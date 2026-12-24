@@ -27,12 +27,19 @@ export interface MockGraph {
     failNextSend?: { code: number; subcode?: number; message: string };
     containerStatus: string;
     msgCounter: number;
+    /** Business Discovery: public business/creator pages by username */
+    bd: Record<string, { profile: any; media: any[] }>;
+    /** Business Discovery returns a rate-limit error after this many calls */
+    bdRateLimitAfter?: number;
+    bdCalls: number;
+    /** Business Discovery rejects the view_count field */
+    bdRejectViewCount?: boolean;
   };
 }
 
 export async function startMockGraph(port = 0): Promise<MockGraph> {
   const calls: MockCall[] = [];
-  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'demo_shop', followers: {}, containerStatus: 'FINISHED', msgCounter: 0 };
+  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'demo_shop', followers: {}, containerStatus: 'FINISHED', msgCounter: 0, bd: {}, bdCalls: 0 };
 
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url ?? '/', 'http://localhost');
@@ -83,7 +90,7 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
     if (fb && path === `/${state.igId}` && req.method === 'GET' && !String(req.headers.authorization ?? '').includes('system-user-token')) {
       return json(400, { error: { message: 'wrong token', code: 190 } });
     }
-    if (fb && path === `/${state.igId}` && req.method === 'GET') {
+    if (fb && path === `/${state.igId}` && req.method === 'GET' && !String(query.fields ?? '').startsWith('business_discovery')) {
       return json(200, { id: state.igId, username: state.username, name: 'Demo Shop', profile_picture_url: 'https://example.com/p.jpg', followers_count: 1300, follows_count: 5, media_count: 2 });
     }
     if (path === '/oauth/access_token') {
@@ -126,6 +133,34 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
     if (parts[1] === 'insights') {
       if (query.metric === 'follower_count') return json(200, { data: [{ name: 'follower_count', values: [{ value: 5, end_time: '2026-12-22T08:00:00+0000' }, { value: 7, end_time: '2026-12-23T08:00:00+0000' }] }] });
       return json(200, { data: [{ name: query.metric, total_value: { value: 100 }, values: [{ value: 42 }] }] });
+    }
+    if (parts.length === 1 && req.method === 'GET' && String(query.fields ?? '').startsWith('business_discovery')) {
+      state.bdCalls++;
+      if (state.bdRateLimitAfter !== undefined && state.bdCalls > state.bdRateLimitAfter) {
+        return json(400, { error: { message: 'Application request limit reached', code: 4 } });
+      }
+      const f = String(query.fields);
+      if (state.bdRejectViewCount && f.includes('view_count')) {
+        return json(400, { error: { message: '(#100) Tried accessing nonexisting field (view_count)', code: 100 } });
+      }
+      const user = f.match(/username\(([^)]+)\)/)?.[1] ?? '';
+      const page = state.bd[user];
+      if (!page) return json(400, { error: { message: 'Invalid user id', code: 110, error_subcode: 2207013 } });
+      const out: any = {};
+      if (f.includes('followers_count')) Object.assign(out, page.profile);
+      const lim = Number(f.match(/\.limit\((\d+)\)/)?.[1] ?? 0);
+      if (lim) {
+        const after = Number(f.match(/\.after\(([^)]+)\)/)?.[1] ?? 0);
+        const slice = page.media.slice(after, after + lim).map((m) => {
+          if (f.includes('view_count')) return m;
+          const { view_count: _v, ...rest } = m;
+          return rest;
+        });
+        const next = after + lim < page.media.length ? String(after + lim) : undefined;
+        out.media = { data: slice, paging: next ? { cursors: { before: String(after), after: next } } : { cursors: { before: String(after) } } };
+      }
+      out.id = page.profile.id;
+      return json(200, { business_discovery: out, id: parts[0] });
     }
     if (parts.length === 1 && req.method === 'GET') {
       const id = parts[0]!;

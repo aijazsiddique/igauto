@@ -14,6 +14,8 @@ import * as broadcasts from './services/broadcasts.js';
 import * as posts from './services/posts.js';
 import * as insights from './services/insights.js';
 import * as media from './services/media.js';
+import * as competitors from './services/competitors.js';
+import * as apify from './services/apify.js';
 import { HttpError } from './util/errors.js';
 
 export const FLOW_GUIDE = `
@@ -119,7 +121,7 @@ export function buildMcpServer(): McpServer {
     { name: 'igauto', version: '1.0.0' },
     {
       instructions:
-        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window.',
+        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window. For content research, the competitor tracker tools (list_competitor_niches, list_competitors, get_outlier_posts) return competitor pages of a niche and their outlier posts with links.',
     },
   );
   const t = server.registerTool.bind(server) as any;
@@ -236,6 +238,84 @@ export function buildMcpServer(): McpServer {
   t('cancel_scheduled_post', { description: 'Cancel a scheduled post.', inputSchema: { post_id: z.string().uuid() } }, wrap((a: any) => posts.cancelPost(a.post_id)));
   t('get_publishing_limit', { description: 'How many posts the account can still publish in the current 24h period.', inputSchema: { account: accountRef } },
     wrap(async (a: any) => posts.publishingLimit((await acc(a.account))!.id)));
+
+
+  // ---- competitor outlier tracker ----
+  const nicheRef = z.string().describe('Niche id or name from list_competitor_niches');
+  t('list_competitor_niches', { description: 'Competitor niches being tracked, with how many pages and outlier posts each has, scan days and when the next scan runs.', inputSchema: {} },
+    wrap(async () => competitors.listNiches()));
+  t('create_competitor_niche', {
+    description: 'Start tracking a niche. igauto finds target_count competitor pages (needs Apify set up in Settings; Meta\'s API cannot search by niche) and/or uses the usernames you give, then scans them on scan_days. Scanning uses Meta\'s official Business Discovery API first.',
+    inputSchema: {
+      name: z.string().describe('Niche, e.g. "couples budgeting"'),
+      target_count: z.number().int().min(1).max(200).optional().describe('How many competitor pages to track (default 10)'),
+      keywords: z.array(z.string()).optional().describe('Search terms for finding pages (default: the name)'),
+      hashtags: z.array(z.string()).optional().describe('Hashtags whose post authors become candidates'),
+      usernames: z.array(z.string()).optional().describe('Competitor usernames or profile links you already know'),
+      min_followers: z.number().int().optional(), max_followers: z.number().int().optional(),
+      scan_days: z.array(z.number().int().min(0).max(6)).optional().describe('0=Sunday..6=Saturday (default Monday and Thursday)'),
+      scan_hour: z.number().int().min(0).max(23).optional().describe('Local hour (default 9)'),
+      timezone: z.string().optional().describe('IANA time zone (default Asia/Qatar)'),
+      posts_per_scan: z.number().int().min(5).max(100).optional(),
+      outlier_threshold: z.number().min(1.2).max(100).optional().describe('Outlier = this many times the page\'s median views or engagement (default 3)'),
+      discover: z.boolean().optional().describe('Search for pages now (default true)'),
+    },
+  }, wrap(async (a: any) => {
+    const { usernames, discover, ...rest } = a;
+    return competitors.createNiche(rest, { usernames, discover: discover !== false, trigger: 'mcp' });
+  }));
+  t('update_competitor_niche', { description: 'Change a niche: target_count, keywords, hashtags, follower range, scan_days, scan_hour, timezone, posts_per_scan, outlier_threshold, active.', inputSchema: {
+      niche: nicheRef, name: z.string().optional(), target_count: z.number().int().optional(), keywords: z.array(z.string()).optional(), hashtags: z.array(z.string()).optional(),
+      min_followers: z.number().int().optional(), max_followers: z.number().int().nullable().optional(), scan_days: z.array(z.number().int().min(0).max(6)).optional(),
+      scan_hour: z.number().int().optional(), timezone: z.string().optional(), posts_per_scan: z.number().int().optional(), outlier_threshold: z.number().optional(), active: z.boolean().optional() } },
+    wrap(async (a: any) => {
+      const { niche, ...rest } = a;
+      return competitors.updateNiche((await competitors.resolveNiche(niche)).id, rest);
+    }));
+  t('list_competitors', { description: 'Competitor pages of a niche with followers, bio, data source (official API or Apify), last scan, number of outlier posts and best outlier score.', inputSchema: { niche: nicheRef } },
+    wrap(async (a: any) => {
+      const n = await competitors.resolveNiche(a.niche);
+      const rows = await competitors.listCompetitors(n.id);
+      return rows.map((c: any) => ({ ...c, profile_url: `https://www.instagram.com/${c.username}/` }));
+    }));
+  t('add_competitors', { description: 'Add competitor pages to a niche by username or profile link, then scan them.', inputSchema: { niche: nicheRef, usernames: z.array(z.string()).min(1).max(100), scan: z.boolean().optional() } },
+    wrap(async (a: any) => {
+      const n = await competitors.resolveNiche(a.niche);
+      const r = await competitors.addCompetitors(n.id, a.usernames, 'mcp');
+      if (r.added.length && a.scan !== false) await competitors.requestScan(n.id, 'mcp');
+      return r;
+    }));
+  t('remove_competitor', { description: 'Stop tracking a competitor page (deletes its saved posts).', inputSchema: { niche: nicheRef, competitor: z.string().describe('Competitor id or username') } },
+    wrap(async (a: any) => {
+      const n = await competitors.resolveNiche(a.niche);
+      return competitors.deleteCompetitor((await competitors.resolveCompetitor(a.competitor, n.id)).id);
+    }));
+  t('get_outlier_posts', {
+    description: 'Outlier posts of competitors: posts with views (Reels/videos) or likes+comments far above that page\'s median. Returns permalink, caption, hashtags, counts, outlier score (x times the median), metric, posted time and media links. Use to find content ideas that are proven in a niche.',
+    inputSchema: {
+      niche: nicheRef.optional().describe('Leave out for all niches'),
+      competitor: z.string().optional().describe('Only this competitor (id or username)'),
+      since_days: z.number().int().min(1).max(3650).optional().describe('Only posts published in the last N days'),
+      min_score: z.number().optional().describe('Minimum outlier score (default: the niche threshold)'),
+      sort: z.enum(['score', 'recent', 'views', 'engagement']).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+      include_all_posts: z.boolean().optional().describe('Return all saved posts, not only outliers'),
+    },
+  }, wrap(async (a: any) => {
+    const n = a.niche ? await competitors.resolveNiche(a.niche) : undefined;
+    const c = a.competitor ? await competitors.resolveCompetitor(a.competitor, n?.id) : undefined;
+    const rows = await competitors.listPosts({ nicheId: n?.id, competitorId: c?.id, outliersOnly: !a.include_all_posts, sinceDays: a.since_days, minScore: a.min_score, sort: a.sort, limit: a.limit ?? 50 });
+    return rows;
+  }));
+  t('scan_competitors_now', { description: 'Queue a scan of a niche now (reads latest posts and recalculates outliers). Results appear in a few minutes; check list_competitor_niches for scan_status.', inputSchema: { niche: nicheRef } },
+    wrap(async (a: any) => competitors.requestScan((await competitors.resolveNiche(a.niche)).id, 'mcp')));
+  t('find_more_competitors', { description: 'Search for more competitor pages until the niche has target_count pages (uses Apify, which costs money from the Apify account in Settings).', inputSchema: { niche: nicheRef } },
+    wrap(async (a: any) => competitors.requestDiscovery((await competitors.resolveNiche(a.niche)).id, 'mcp')));
+  t('list_competitor_scans', { description: 'Recent discovery and scan runs with counts, official API calls, Apify runs and Apify cost.', inputSchema: { niche: nicheRef.optional(), limit: z.number().int().min(1).max(100).optional() } },
+    wrap(async (a: any) => {
+      const n = a.niche ? await competitors.resolveNiche(a.niche) : undefined;
+      return { apify: await apify.publicApifySettings(), scans: await competitors.listScans(n?.id, a.limit ?? 20) };
+    }));
 
   // ---- analytics ----
   t('get_analytics', { description: 'Automation analytics: messages, comments, triggers, clicks, new contacts per day, top automations.', inputSchema: { account: accountRef.optional(), days: z.number().int().min(1).max(365).optional() } },

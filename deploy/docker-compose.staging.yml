@@ -1,0 +1,12 @@
+# Overrides for the test copy at https://igauto-test.aijaz.cloud (Docker project "igauto-staging").
+# Used with: docker compose -p igauto-staging -f docker-compose.yml -f deploy/docker-compose.staging.yml
+# It has its own database and volumes; the database backup service is off.
+services:
+  app:
+    image: igauto-staging:latest
+  backup:
+    profiles: ["disabled"]
+
+networks:
+  edge:
+    name: igauto_staging_edge
