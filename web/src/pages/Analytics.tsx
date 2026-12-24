@@ -5,8 +5,9 @@ import { useAccounts } from '../lib/account';
 import { Empty, Loading, PageHeader } from '../components/ui';
 
 export function MiniBars({ data, keys }: { data: any[]; keys: { key: string; color: string; label: string }[] }) {
-  if (!data.length) return <div className="h-40 flex items-center justify-center text-sm text-muted">No activity yet</div>;
-  const max = Math.max(1, ...data.flatMap((d) => keys.map((k) => Number(d[k.key] ?? 0))));
+  const values = data.flatMap((d) => keys.map((k) => Number(d[k.key] ?? 0)));
+  if (!data.length || values.every((v) => v === 0)) return <div className="h-40 flex items-center justify-center text-sm text-muted">No activity yet</div>;
+  const max = Math.max(1, ...values);
   return (
     <div>
       <div className="flex items-end gap-[3px] h-40" role="img" aria-label="Daily activity chart">

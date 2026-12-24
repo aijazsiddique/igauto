@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Send, PauseCircle, PlayCircle, Search, Clock, GitBranch, ExternalLink, Paperclip, X } from 'lucide-react';
+import { Send, PauseCircle, PlayCircle, Search, Clock, GitBranch, ExternalLink, Paperclip, X, UserRound } from 'lucide-react';
 import { api, qs, timeAgo, fmtDate } from '../lib/api';
 import { useAccounts } from '../lib/account';
 import { Avatar, Badge, Spinner, TagInput, useToast } from '../components/ui';
@@ -118,6 +118,7 @@ function Conversation({ contactId }: { contactId: string }) {
   const [text, setText] = useState('');
   const [media, setMedia] = useState<{ url: string; type: string } | null>(null);
   const [humanAgent, setHumanAgent] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const contact = useQuery({ queryKey: ['contact', contactId], queryFn: () => api.get(`/contacts/${contactId}`), refetchInterval: 15000 });
   const messages = useQuery({ queryKey: ['messages', contactId], queryFn: () => api.get<any[]>(`/contacts/${contactId}/messages?limit=100`), refetchInterval: 5000 });
@@ -181,6 +182,7 @@ function Conversation({ contactId }: { contactId: string }) {
           {c?.username && (
             <a href={`https://instagram.com/${c.username}`} target="_blank" rel="noreferrer" className="btn-ghost btn-sm" title="Open profile"><ExternalLink size={15} /></a>
           )}
+          <button type="button" className="xl:hidden btn-ghost btn-sm" title="Contact details" aria-label="Contact details" onClick={() => setShowInfo(true)}><UserRound size={16} /></button>
           <button
             className={paused ? 'btn-accent btn-sm' : 'btn-outline btn-sm'}
             onClick={() => update.mutate({ pause_automation_minutes: paused ? null : 24 * 60 })}
@@ -242,7 +244,9 @@ function Conversation({ contactId }: { contactId: string }) {
           <div className="text-[10px] text-muted mt-1 flex items-center gap-1"><Paperclip size={10} /> Enter to send, Shift+Enter for a new line</div>
         </form>
       </div>
-      <aside className="hidden xl:block w-72 shrink-0 border-l border-line bg-white p-4 overflow-y-auto">
+      {showInfo && <div className="xl:hidden fixed inset-0 bg-black/30 z-40" onClick={() => setShowInfo(false)} />}
+      <aside className={`${showInfo ? 'fixed inset-y-0 right-0 z-50 w-[85vw] max-w-xs shadow-xl block' : 'hidden'} xl:static xl:z-auto xl:shadow-none xl:block xl:w-72 shrink-0 border-l border-line bg-white p-4 overflow-y-auto`}>
+        {showInfo && <div className="xl:hidden flex justify-end -mt-1 mb-2"><button type="button" className="btn-ghost btn-sm" aria-label="Close details" onClick={() => setShowInfo(false)}><X size={16} /></button></div>}
         {c && (
           <div className="space-y-5 text-sm">
             <div className="text-center">

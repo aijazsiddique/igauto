@@ -82,13 +82,13 @@ export const nodeSchema = z.discriminatedUnion('type', [
     position: z.any().optional(),
     data: z.object({ branches: z.array(z.object({ id: z.string(), weight: z.number().min(0).max(100) })).min(1).max(10) }),
   }),
-  z.object({ id: z.string(), type: z.literal('goto'), position: z.any().optional(), data: z.object({ flow_id: z.string().uuid() }) }),
+  z.object({ id: z.string(), type: z.literal('goto'), position: z.any().optional(), data: z.object({ flow_id: z.union([z.string().uuid(), z.literal('')]).optional() }) }),
   z.object({
     id: z.string(),
     type: z.literal('webhook'),
     position: z.any().optional(),
     data: z.object({
-      url: z.string().url(),
+      url: z.union([z.string().url(), z.literal('')]).optional(),
       method: z.enum(['POST', 'GET']).default('POST'),
       headers: z.record(z.string(), z.string()).optional(),
       save_to_field: z.string().regex(/^[a-zA-Z0-9_]{1,64}$/).optional(),
@@ -316,6 +316,11 @@ export async function executeRun(runId: string): Promise<void> {
           break;
 
         case 'message': {
+          if (isEmptyMessage(node.data)) {
+            // A message step with nothing in it yet is skipped instead of failing the run
+            current = nextTarget(graph, node.id, 'next');
+            break;
+          }
           const interactive = (node.data.buttons ?? []).some((b) => b.type === 'postback') ||
             (node.data.quick_replies ?? []).length > 0 ||
             (node.data.cards ?? []).some((c) => (c.buttons ?? []).some((b) => b.type === 'postback'));
@@ -378,13 +383,15 @@ export async function executeRun(runId: string): Promise<void> {
         }
 
         case 'goto': {
+          if (!node.data.flow_id) { current = null; break; } // not set up yet: end here
           await finish();
-          await startFlow(node.data.flow_id, account, contact, { automationId: run.automation_id, trigger: 'goto', commentId: ctx.private_reply_used ? undefined : ctx.comment_id });
+          await startFlow(node.data.flow_id!, account, contact, { automationId: run.automation_id, trigger: 'goto', commentId: ctx.private_reply_used ? undefined : ctx.comment_id });
           return;
         }
 
         case 'webhook': {
-          const ok = await callWebhookNode(account, contact, flow.id, node.id, node.data, ctx);
+          if (!node.data.url) { current = nextTarget(graph, node.id, 'error') ?? nextTarget(graph, node.id, 'next'); break; }
+          const ok = await callWebhookNode(account, contact, flow.id, node.id, { ...node.data, url: node.data.url as string }, ctx);
           current = nextTarget(graph, node.id, ok ? 'next' : 'error') ?? (ok ? null : nextTarget(graph, node.id, 'next'));
           break;
         }
@@ -402,6 +409,10 @@ export async function executeRun(runId: string): Promise<void> {
 }
 
 /** Send a message node's content; handles private-reply mode. */
+export function isEmptyMessage(d: MessageData): boolean {
+  return !String(d.text ?? '').trim() && !(d.media ?? []).length && !(d.cards ?? []).length && !(d.buttons ?? []).length && !(d.quick_replies ?? []).length;
+}
+
 async function sendFromFlow(account: IgAccountRow, contact: ContactRow, flowId: string, nodeId: string, data: MessageData, ctx: RunContext): Promise<'sent' | 'private_reply_sent'> {
   const payloadFor = (b: { id?: string }, kind: 'button' | 'quick_reply') =>
     makePayload(flowId, nodeId, `${kind === 'button' ? 'btn' : 'qr'}:${b.id ?? 'x'}`);

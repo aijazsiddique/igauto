@@ -50,6 +50,10 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
       res.end(JSON.stringify(data));
     };
 
+    // ---- test helpers (standalone mock only reads these) ----
+    if (path === '/__calls') return json(200, calls);
+    if (path === '/__follow') { state.followers[String(query.id)] = true; return json(200, { ok: true }); }
+
     // ---- OAuth ----
     if (path === '/oauth/authorize') {
       const redirect = new URL(query.redirect_uri!);
@@ -68,7 +72,7 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
     if (!auth.startsWith('Bearer ')) return json(400, { error: { message: 'missing token', code: 190 } });
 
     if (path === '/me' && req.method === 'GET') {
-      return json(200, { id: 'app-scoped-1', user_id: state.igId, username: state.username, name: 'Money Dates Club', account_type: 'BUSINESS', profile_picture_url: 'https://example.com/p.jpg', followers_count: 1234, media_count: 2 });
+      return json(200, { id: 'app-scoped-1', user_id: state.igId, username: state.username, name: 'Demo Shop', account_type: 'BUSINESS', profile_picture_url: 'https://example.com/p.jpg', followers_count: 1234, media_count: 2 });
     }
     if (path === '/me/messenger_profile') return json(200, { data: [] });
 

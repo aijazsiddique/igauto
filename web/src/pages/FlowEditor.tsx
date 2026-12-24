@@ -35,7 +35,7 @@ const DEFAULT_DATA: Record<NType, () => any> = {
   input: () => ({ text: 'What is your email?', field_key: 'email', validation: 'email' }),
   randomizer: () => ({ branches: [{ id: 'a', weight: 50 }, { id: 'b', weight: 50 }] }),
   goto: () => ({ flow_id: '' }),
-  webhook: () => ({ url: 'https://', method: 'POST' }),
+  webhook: () => ({ url: '', method: 'POST' }),
   end: () => ({}),
 };
 
@@ -62,13 +62,13 @@ export function handlesOf(type: NType, data: any): { id: string; label: string }
 
 function summary(type: NType, d: any, flows: any[]): string {
   switch (type) {
-    case 'message': return [d.media?.length ? `🖼 ${d.media.length}` : '', d.cards?.length ? `🃏 ${d.cards.length} cards` : '', d.text ?? ''].filter(Boolean).join(' ') || 'Empty message';
+    case 'message': return [d.media?.length ? `🖼 ${d.media.length}` : '', d.cards?.length ? `🃏 ${d.cards.length} cards` : '', d.text ?? ''].filter(Boolean).join(' ') || '⚠ Empty message (skipped until you add content)';
     case 'condition': return (d.rules ?? []).map((r: any) => `${r.field === 'custom_field' ? r.key : r.field} ${r.op.replace('_', ' ')} ${r.value ?? ''}`).join(d.match === 'any' ? ' OR ' : ' AND ') || 'No rules';
     case 'action': return (d.actions ?? []).map((a: any) => `${a.type.replace('_', ' ')} ${a.tag ?? a.key ?? ''}`).join(', ');
     case 'delay': return fmtSeconds(d.seconds);
     case 'input': return `${d.text} → {{field.${d.field_key}}}`;
-    case 'goto': return flows.find((f) => f.id === d.flow_id)?.name ?? 'Choose a flow';
-    case 'webhook': return d.url;
+    case 'goto': return flows.find((f) => f.id === d.flow_id)?.name ?? '⚠ Choose a flow (ends here until set)';
+    case 'webhook': return d.url || '⚠ Add a URL (follows the Error path until set)';
     case 'start': return 'Flow starts here';
     default: return '';
   }
@@ -174,9 +174,28 @@ function Editor() {
   );
 
   const addNode = (type: NType) => {
-    const center = rf.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
     const nid = uid(type.slice(0, 3));
-    setNodes((ns) => [...ns, { id: nid, type, position: { x: center.x - 120 + Math.random() * 40, y: center.y - 60 + Math.random() * 40 }, data: { d: DEFAULT_DATA[type]() } }]);
+    const from = nodes.find((n) => n.id === selectedId) ?? null;
+    let position: { x: number; y: number };
+    if (from) {
+      // Place to the right of the selected step, below anything already there
+      const x = from.position.x + 300;
+      const taken = nodes.filter((n) => Math.abs(n.position.x - x) < 200).map((n) => n.position.y);
+      let y = from.position.y;
+      while (taken.some((ty) => Math.abs(ty - y) < 140)) y += 160;
+      position = { x, y };
+    } else {
+      const center = rf.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
+      const maxX = nodes.length ? Math.max(...nodes.map((n) => n.position.x)) : center.x - 420;
+      position = { x: maxX + 300, y: center.y - 60 };
+    }
+    setNodes((ns) => [...ns, { id: nid, type, position, data: { d: DEFAULT_DATA[type]() } }]);
+    // Connect the selected step's first free output to the new step
+    if (from) {
+      const used = new Set(edges.filter((e) => e.source === from.id).map((e) => e.sourceHandle ?? 'next'));
+      const free = handlesOf(from.type as NType, (from.data as any).d).find((h) => !used.has(h.id));
+      if (free) setEdges((es) => [...es, { id: uid('e'), source: from.id, sourceHandle: free.id, target: nid }]);
+    }
     setSelectedId(nid);
     setDirty(true);
   };
@@ -194,6 +213,12 @@ function Editor() {
   };
 
   const save = async () => {
+    const badHook = nodes.find((n) => n.type === 'webhook' && (n.data as any).d?.url && !/^https?:\/\/[^\s/]+\.[^\s]+/.test((n.data as any).d.url));
+    if (badHook) {
+      setSelectedId(badHook.id);
+      toast.error('The Webhook / AI step needs a full URL like https://your-n8n.com/webhook/…, or leave it empty for now.');
+      return;
+    }
     setSaving(true);
     try {
       const outNodes = nodes.map((n) => {

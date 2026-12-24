@@ -17,14 +17,20 @@ export async function overview(opts: { accountId?: string; days?: number }) {
       count(*) FILTER (WHERE type = 'contact.created')::int AS new_contacts,
       count(*) FILTER (WHERE type = 'flow.completed')::int AS flows_completed
     FROM events WHERE created_at > ${since} AND (${acc}::uuid IS NULL OR account_id = ${acc}::uuid)`;
+  // One row per day (including days with no events), so charts have an even time axis
   const daily = await sql`
-    SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
-      count(*) FILTER (WHERE type = 'message.received')::int AS received,
-      count(*) FILTER (WHERE type = 'message.sent')::int AS sent,
-      count(*) FILTER (WHERE type = 'automation.triggered')::int AS triggered,
-      count(*) FILTER (WHERE type = 'contact.created')::int AS new_contacts
-    FROM events WHERE created_at > ${since} AND (${acc}::uuid IS NULL OR account_id = ${acc}::uuid)
-    GROUP BY 1 ORDER BY 1`;
+    WITH d AS (
+      SELECT generate_series(date_trunc('day', now()) - ${days - 1 + ' days'}::interval, date_trunc('day', now()), interval '1 day') AS day
+    )
+    SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
+      count(e.id) FILTER (WHERE e.type = 'message.received')::int AS received,
+      count(e.id) FILTER (WHERE e.type = 'message.sent')::int AS sent,
+      count(e.id) FILTER (WHERE e.type = 'automation.triggered')::int AS triggered,
+      count(e.id) FILTER (WHERE e.type = 'contact.created')::int AS new_contacts
+    FROM d LEFT JOIN events e
+      ON e.created_at >= d.day AND e.created_at < d.day + interval '1 day'
+      AND (${acc}::uuid IS NULL OR e.account_id = ${acc}::uuid)
+    GROUP BY d.day ORDER BY d.day`;
   const topAutomations = await sql`
     SELECT a.id, a.name, a.trigger_type, count(e.id)::int AS triggered
     FROM automations a LEFT JOIN events e ON e.automation_id = a.id AND e.type = 'automation.triggered' AND e.created_at > ${since}

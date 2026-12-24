@@ -354,6 +354,45 @@ test('schedule and publish a post', async () => {
   assert.equal(r.statusCode, 400);
 });
 
+test('analytics daily series has one row per day', async () => {
+  const r = await api('GET', '/analytics/overview?days=7');
+  assert.equal(r.json().daily.length, 7);
+  assert.ok(r.json().daily.at(-1).received >= 1);
+});
+
+test('flows with unfinished steps save and run without failing', async () => {
+  let r = await api('POST', '/flows', { name: 'Draft flow' });
+  const fid = r.json().id;
+  const graph = {
+    nodes: [
+      { id: 'start', type: 'start', data: {} },
+      { id: 'm0', type: 'message', data: {} },
+      { id: 'w1', type: 'webhook', data: { url: '', method: 'POST' } },
+      { id: 'm1', type: 'message', data: { text: 'after webhook' } },
+      { id: 'g1', type: 'goto', data: { flow_id: '' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'start', target: 'm0', sourceHandle: 'next' },
+      { id: 'e2', source: 'm0', target: 'w1', sourceHandle: 'next' },
+      { id: 'e3', source: 'w1', target: 'm1', sourceHandle: 'error' },
+      { id: 'e4', source: 'm1', target: 'g1', sourceHandle: 'next' },
+    ],
+  };
+  r = await api('PUT', `/flows/${fid}`, { graph });
+  assert.equal(r.statusCode, 200, r.body);
+  const [c] = await sql`SELECT id FROM contacts WHERE igsid = '901'`;
+  await sql`UPDATE contacts SET last_inbound_at = now() WHERE id = ${c.id}`;
+  const before = sends().length;
+  r = await api('POST', `/contacts/${c.id}/start-flow`, { flow_id: fid });
+  assert.equal(r.statusCode, 200, r.body);
+  await drainJobs();
+  const out = sends().slice(before);
+  assert.equal(out.length, 1);
+  assert.equal(out[0]!.body.message.text, 'after webhook');
+  const [run] = await sql`SELECT status FROM flow_runs WHERE id = ${r.json().run_id}`;
+  assert.notEqual(run.status, 'failed');
+});
+
 test('analytics and insights', async () => {
   let r = await api('GET', '/analytics/overview?days=7');
   assert.equal(r.statusCode, 200);

@@ -188,6 +188,8 @@ function ApiTab() {
       <Modal open={!!newKey} onClose={() => setNewKey(null)} title="Your new API key" footer={<button className="btn-primary" onClick={() => setNewKey(null)}>I saved it</button>}>
         <p className="text-sm text-muted mb-3">Copy it now. It is shown only once.</p>
         <CopyField value={newKey ?? ''} />
+        <p className="text-sm text-muted mt-4 mb-2">Ready-to-paste command for Claude Code:</p>
+        <CopyField value={`claude mcp add --transport http igauto ${mcpUrl} --header "Authorization: Bearer ${newKey ?? ''}"`} />
       </Modal>
     </div>
   );
@@ -333,7 +335,7 @@ function TeamTab() {
             <li key={u.id} className="flex items-center gap-2 py-2 text-sm">
               <div className="flex-1"><div>{u.name || u.email}</div><div className="text-xs text-muted">{u.email} · since {fmtDate(u.created_at)}</div></div>
               <Badge tone={u.role === 'owner' ? 'accent' : 'gray'}>{u.role}</Badge>
-              <button className="btn-ghost btn-sm text-bad" onClick={() => confirm(`Remove ${u.email}?`) && del.mutate(u.id)} aria-label="Remove user"><Trash2 size={13} /></button>
+              {u.role !== 'owner' && <button className="btn-ghost btn-sm text-bad" onClick={() => confirm(`Remove ${u.email}?`) && del.mutate(u.id)} aria-label="Remove user"><Trash2 size={13} /></button>}
             </li>
           ))}
         </ul>

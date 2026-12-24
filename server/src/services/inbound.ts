@@ -78,7 +78,15 @@ async function recordInbound(account: IgAccountRow, contact: ContactRow, m: any,
       ${payload ? sql.json(payload) : null}, ${kind}, 'user', 'received', ${m.timestamp ? new Date(Number(m.timestamp)) : new Date()})
     ON CONFLICT DO NOTHING RETURNING id`;
   if (!inserted.length) return false; // duplicate delivery
-  const preview = (text ?? `[${kind}]`).slice(0, 120);
+  const KIND_PREVIEW: Record<string, string> = {
+    story_mention: 'Mentioned you in their story',
+    story_reply: 'Replied to your story',
+    media: 'Sent an attachment',
+    referral: 'Opened your ig.me link',
+    postback: 'Tapped a button',
+    quick_reply: 'Tapped a quick reply',
+  };
+  const preview = (text ?? KIND_PREVIEW[kind] ?? `[${kind}]`).slice(0, 120);
   await sql`
     UPDATE contacts SET last_inbound_at = now(), last_interaction_at = now(), unread_count = unread_count + 1,
       last_message_preview = ${preview}, updated_at = now()
@@ -232,5 +240,5 @@ export async function handleEcho(account: IgAccountRow, m: any) {
     INSERT INTO messages (account_id, contact_id, direction, mid, text, attachments, kind, source, status)
     VALUES (${account.id}, ${contact.id}, 'out', ${mid}, ${text}, ${m.message?.attachments ? sql.json(m.message.attachments) : null}, 'text', 'instagram_app', 'sent')
     ON CONFLICT DO NOTHING`;
-  await sql`UPDATE contacts SET last_outbound_at = now(), last_interaction_at = now(), last_message_preview = ${(text ?? '').slice(0, 120)} WHERE id = ${contact.id}`;
+  await sql`UPDATE contacts SET last_outbound_at = now(), last_interaction_at = now(), last_message_preview = ${(text || 'You sent an attachment').slice(0, 120)} WHERE id = ${contact.id}`;
 }
