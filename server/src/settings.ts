@@ -1,0 +1,70 @@
+import { sql } from './db.js';
+import { config } from './config.js';
+import { decrypt, encrypt, randomToken } from './crypto.js';
+
+export async function getSetting<T = unknown>(key: string): Promise<T | undefined> {
+  const rows = await sql<{ value: T }[]>`SELECT value FROM settings WHERE key = ${key}`;
+  return rows[0]?.value;
+}
+
+export async function setSetting(key: string, value: unknown): Promise<void> {
+  await sql`
+    INSERT INTO settings (key, value, updated_at) VALUES (${key}, ${sql.json(value as any)}, now())
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+}
+
+export interface MetaAppConfig {
+  appId: string;
+  appSecret: string;
+  verifyToken: string;
+}
+
+let cache: { at: number; value: MetaAppConfig | null } | null = null;
+
+export function invalidateMetaCache() {
+  cache = null;
+}
+
+/** Returns Meta (Instagram) app credentials, decrypted, or null when not configured. */
+export async function getMetaApp(): Promise<MetaAppConfig | null> {
+  if (cache && Date.now() - cache.at < 10_000) return cache.value;
+  const raw = await getSetting<{ appId: string; appSecretEnc: string; verifyToken: string }>('meta_app');
+  let value: MetaAppConfig | null = null;
+  if (raw?.appId && raw.appSecretEnc) {
+    value = { appId: raw.appId, appSecret: decrypt(raw.appSecretEnc), verifyToken: raw.verifyToken };
+  }
+  cache = { at: Date.now(), value };
+  return value;
+}
+
+export async function saveMetaApp(appId: string, appSecret: string | undefined): Promise<void> {
+  const existing = await getSetting<{ appId: string; appSecretEnc: string; verifyToken: string }>('meta_app');
+  const appSecretEnc = appSecret ? encrypt(appSecret) : existing?.appSecretEnc;
+  if (!appSecretEnc) throw new Error('App secret is required');
+  await setSetting('meta_app', {
+    appId,
+    appSecretEnc,
+    verifyToken: existing?.verifyToken ?? randomToken(24),
+  });
+  invalidateMetaCache();
+}
+
+export async function rotateVerifyToken(): Promise<string> {
+  const existing = await getSetting<any>('meta_app');
+  const verifyToken = randomToken(24);
+  await setSetting('meta_app', { ...(existing ?? {}), verifyToken });
+  invalidateMetaCache();
+  return verifyToken;
+}
+
+export function urls() {
+  return {
+    webhookUrl: `${config.publicUrl}/webhooks/instagram`,
+    oauthRedirectUrl: `${config.publicUrl}/oauth/instagram/callback`,
+    deauthorizeUrl: `${config.publicUrl}/webhooks/instagram/deauthorize`,
+    dataDeletionUrl: `${config.publicUrl}/webhooks/instagram/data-deletion`,
+    mcpUrl: `${config.publicUrl}/mcp`,
+    apiBase: `${config.publicUrl}/api/v1`,
+    privacyUrl: `${config.publicUrl}/privacy`,
+  };
+}

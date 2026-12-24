@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-ink: #16161a;
+  --color-ink-2: #2a2a31;
+  --color-paper: #f6f5f2;
+  --color-line: #e5e2db;
+  --color-muted: #6b6a72;
+  --color-accent: #ff5a36;
+  --color-accent-2: #e8431f;
+  --color-accent-soft: #fff0eb;
+  --color-ok: #138a52;
+  --color-warn: #b7791f;
+  --color-bad: #c53030;
+}
+
+html, body, #root { height: 100%; }
+body { background: var(--color-paper); color: var(--color-ink); -webkit-font-smoothing: antialiased; }
+
+@utility card { @apply bg-white border border-line rounded-xl; }
+@utility input { @apply w-full rounded-lg border border-line bg-white px-3 py-2 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:bg-paper; }
+@utility label { @apply block text-xs font-medium text-muted mb-1; }
+@utility btn { @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap; }
+@utility btn-primary { @apply btn bg-ink text-white hover:bg-ink-2; }
+@utility btn-accent { @apply btn bg-accent text-white hover:bg-accent-2; }
+@utility btn-ghost { @apply btn bg-transparent text-ink hover:bg-black/5; }
+@utility btn-outline { @apply btn border border-line bg-white hover:bg-paper; }
+@utility btn-danger { @apply btn border border-red-200 bg-white text-bad hover:bg-red-50; }
+@utility btn-sm { @apply px-2! py-1! text-xs!; }
+@utility th { @apply text-left text-xs font-medium text-muted px-4 py-2 border-b border-line; }
+@utility td { @apply px-4 py-2.5 text-sm border-b border-line/70 align-middle; }
+@utility chip { @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium; }
+
+/* React Flow tweaks */
+.react-flow__handle { width: 10px; height: 10px; border: 2px solid white; }
+.react-flow__attribution { display: none; }

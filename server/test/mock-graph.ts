@@ -1,0 +1,129 @@
+/**
+ * A small fake of the Instagram Graph API + Instagram OAuth used for automated tests
+ * and local browser testing. Records every call in `calls`.
+ * Run standalone: npx tsx server/test/mock-graph.ts 4010
+ */
+import http from 'node:http';
+import { URL } from 'node:url';
+
+export interface MockCall {
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  body: any;
+}
+
+export interface MockGraph {
+  url: string;
+  calls: MockCall[];
+  close(): Promise<void>;
+  reset(): void;
+  state: {
+    igId: string;
+    username: string;
+    followers: Record<string, boolean>;
+    failNextSend?: { code: number; subcode?: number; message: string };
+    containerStatus: string;
+    msgCounter: number;
+  };
+}
+
+export async function startMockGraph(port = 0): Promise<MockGraph> {
+  const calls: MockCall[] = [];
+  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'moneydatesclub', followers: {}, containerStatus: 'FINISHED', msgCounter: 0 };
+
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url ?? '/', 'http://localhost');
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    let body: any = raw;
+    try {
+      body = raw ? JSON.parse(raw) : {};
+    } catch {
+      body = Object.fromEntries(new URLSearchParams(raw));
+    }
+    const query = Object.fromEntries(u.searchParams);
+    const path = u.pathname.replace(/^\/v\d+\.\d+/, '');
+    calls.push({ method: req.method ?? 'GET', path, query, body });
+    const json = (code: number, data: unknown) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+
+    // ---- OAuth ----
+    if (path === '/oauth/authorize') {
+      const redirect = new URL(query.redirect_uri!);
+      redirect.searchParams.set('code', 'mock-code-123');
+      redirect.searchParams.set('state', query.state ?? '');
+      res.writeHead(302, { Location: redirect.toString() + '#_' });
+      return res.end();
+    }
+    if (path === '/oauth/access_token') {
+      return json(200, { access_token: 'short-token', user_id: state.igId, permissions: 'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish' });
+    }
+    if (path === '/access_token') return json(200, { access_token: 'long-token', token_type: 'bearer', expires_in: 5184000 });
+    if (path === '/refresh_access_token') return json(200, { access_token: 'long-token-refreshed', token_type: 'bearer', expires_in: 5184000 });
+
+    const auth = String(req.headers.authorization ?? '');
+    if (!auth.startsWith('Bearer ')) return json(400, { error: { message: 'missing token', code: 190 } });
+
+    if (path === '/me' && req.method === 'GET') {
+      return json(200, { id: 'app-scoped-1', user_id: state.igId, username: state.username, name: 'Money Dates Club', account_type: 'BUSINESS', profile_picture_url: 'https://example.com/p.jpg', followers_count: 1234, media_count: 2 });
+    }
+    if (path === '/me/messenger_profile') return json(200, { data: [] });
+
+    const parts = path.split('/').filter(Boolean);
+    if (parts.length === 2 && parts[1] === 'messages' && req.method === 'POST') {
+      if (state.failNextSend) {
+        const f = state.failNextSend;
+        state.failNextSend = undefined;
+        return json(400, { error: { message: f.message, code: f.code, error_subcode: f.subcode } });
+      }
+      state.msgCounter++;
+      return json(200, { recipient_id: body?.recipient?.id ?? 'x', message_id: `mid.out.${state.msgCounter}` });
+    }
+    if (parts[1] === 'subscribed_apps') return json(200, { success: true });
+    if (parts[1] === 'messenger_profile') return json(200, { success: true });
+    if (parts[1] === 'replies' && req.method === 'POST') return json(200, { id: `reply_${Date.now()}` });
+    if (parts[1] === 'media' && req.method === 'GET') {
+      return json(200, { data: [
+        { id: 'media_1', caption: 'Budget tips for couples', media_type: 'IMAGE', media_product_type: 'FEED', media_url: 'https://picsum.photos/400', permalink: 'https://instagram.com/p/1', timestamp: '2026-12-20T10:00:00+0000', comments_count: 3, like_count: 10 },
+        { id: 'media_2', caption: '50/50 vs split by income', media_type: 'VIDEO', media_product_type: 'REELS', thumbnail_url: 'https://picsum.photos/401', permalink: 'https://instagram.com/reel/2', timestamp: '2026-12-22T10:00:00+0000', comments_count: 8, like_count: 40 },
+      ] });
+    }
+    if (parts[1] === 'media' && req.method === 'POST') return json(200, { id: `container_${calls.length}` });
+    if (parts[1] === 'media_publish') return json(200, { id: `published_${calls.length}` });
+    if (parts[1] === 'content_publishing_limit') return json(200, { data: [{ quota_usage: 1, config: { quota_total: 100, quota_duration: 86400 } }] });
+    if (parts[1] === 'comments') return json(200, { data: [{ id: 'c1', text: 'LINK please', username: 'fan1', timestamp: '2026-12-22T11:00:00+0000' }] });
+    if (parts[1] === 'insights') {
+      if (query.metric === 'follower_count') return json(200, { data: [{ name: 'follower_count', values: [{ value: 5, end_time: '2026-12-22T08:00:00+0000' }, { value: 7, end_time: '2026-12-23T08:00:00+0000' }] }] });
+      return json(200, { data: [{ name: query.metric, total_value: { value: 100 }, values: [{ value: 42 }] }] });
+    }
+    if (parts.length === 1 && req.method === 'GET') {
+      const id = parts[0]!;
+      if (id.startsWith('container_')) return json(200, { status_code: state.containerStatus, status: state.containerStatus });
+      if (id.startsWith('published_')) return json(200, { id, permalink: `https://instagram.com/p/${id}` });
+      // user profile
+      return json(200, { name: `User ${id}`, username: `user_${id}`, profile_pic: 'https://example.com/u.jpg', follower_count: 10, is_user_follow_business: !!state.followers[id], is_business_follow_user: false });
+    }
+    if (parts.length === 1 && req.method === 'POST') return json(200, { success: true }); // hide comment
+    if (parts.length === 1 && req.method === 'DELETE') return json(200, { success: true });
+    return json(404, { error: { message: `mock: no route ${req.method} ${path}`, code: 100 } });
+  });
+
+  await new Promise<void>((r) => server.listen(port, '127.0.0.1', () => r()));
+  const addr = server.address() as any;
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    calls,
+    state,
+    reset() {
+      calls.length = 0;
+    },
+    close: () => new Promise((r) => server.close(() => r())),
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  startMockGraph(Number(process.argv[2] ?? 4010)).then((m) => console.log(`mock graph on ${m.url}`));
+}

@@ -1,0 +1,50 @@
+import { config } from './config.js';
+import { logger } from './logger.js';
+import { migrate } from './migrate.js';
+import { buildApp } from './app.js';
+import { enqueue, registerJob, startWorker, stopWorker } from './jobs.js';
+import { closeDb, sql } from './db.js';
+import { cleanupSessions } from './services/auth.js';
+
+registerJob('maintenance.daily', async () => {
+  await cleanupSessions();
+  await sql`DELETE FROM webhook_events WHERE received_at < now() - interval '30 days'`;
+  await sql`DELETE FROM jobs WHERE status IN ('done') AND finished_at < now() - interval '3 days'`;
+  await sql`DELETE FROM jobs WHERE status IN ('failed') AND finished_at < now() - interval '30 days'`;
+  await sql`DELETE FROM flow_runs WHERE status IN ('done','cancelled','failed') AND updated_at < now() - interval '90 days'`;
+  await enqueue('maintenance.daily', {}, { delayMs: 24 * 3600_000, dedupeKey: 'maintenance.daily' });
+});
+
+async function main() {
+  await migrate((m) => logger.info(m));
+  const app = await buildApp();
+  await app.listen({ port: config.port, host: config.host });
+  if (config.runWorker) {
+    startWorker();
+    await enqueue('maintenance.daily', {}, { delayMs: 60_000, dedupeKey: 'maintenance.daily' });
+    await enqueue('accounts.refresh_tokens', {}, { delayMs: 5 * 60_000, dedupeKey: 'accounts.refresh_tokens' });
+  }
+  logger.info({ url: config.publicUrl }, 'igauto started');
+  if (config.setupCode) {
+    const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM users`;
+    if (r!.n === 0) logger.warn(`No owner account yet. First-run setup code: ${config.setupCode}`);
+  }
+
+  const shutdown = async (sig: string) => {
+    logger.info({ sig }, 'shutting down');
+    try {
+      await app.close();
+      await stopWorker();
+      await closeDb();
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+}
+
+main().catch((err) => {
+  logger.fatal({ err }, 'failed to start');
+  process.exit(1);
+});

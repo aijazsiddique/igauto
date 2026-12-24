@@ -1,0 +1,81 @@
+# igauto
+
+Self-hosted Instagram DM and comment automation (ManyChat-style) with a REST API and an MCP server for AI agents.
+It uses only Meta's official **Instagram API with Instagram Login** (graph.instagram.com) and webhooks, so connected accounts are not put at risk by unofficial access.
+
+## Features
+
+- **Owner login** with first-run setup, team members, password change, sessions in Postgres.
+- **Meta app settings in the UI**: Instagram app ID and secret (encrypted at rest with AES-256-GCM), webhook verify token, all callback URLs to paste into Meta.
+- **Multiple Instagram accounts** via Instagram Business Login. Long-lived tokens refresh automatically; token errors flag the account.
+- **Automations (triggers)**: comment keyword on any/specific post (public reply variations + private reply DM), live comments, DM keywords (contains / exact / starts with / any), story replies, story mentions, welcome message, default reply with cooldown, ig.me `?ref=` links, ice breakers (synced to Instagram, max 4). Options: once per person, cooldown, priority, add tags.
+- **Flow builder** (canvas): messages with text, media, link and next-step buttons, quick replies, card carousels; questions that save answers to custom fields with validation; conditions (tags, fields, follows you, 24h window); actions (tags, fields, subscribe, pause bot, notify); delays; randomizer (A/B); webhook/AI step that can send replies and set fields; go to flow. Variables like `{{first_name|friend}}`, `{{field.email}}`. Click stats per button.
+- **Comment → DM pattern done right**: one private reply with a button; the tap opens the 24h window and the flow continues. Optional follow gate (checks `is_user_follow_business` live).
+- **Inbox / live chat**: conversations, send text and media, 24h window indicator, HUMAN_AGENT tag (7 days, needs Meta approval), pause/resume bot per person, tags, fields, notes, start a flow.
+- **Contacts**: search, tag filter, bulk tag, CSV export, profile (name, username, follower count, follows you).
+- **Broadcasts**: message or flow to a tag segment, now or scheduled, rate limited, and only to people inside the 24h window (Instagram rule); others are counted as skipped.
+- **Publishing**: photo, carousel (2–10, photo/video), reel, story; schedule or publish now; uploads served publicly for Instagram to fetch; publishing quota shown.
+- **Comments**: live feed from webhooks, browse by post, reply, hide/unhide, delete.
+- **Analytics**: messages, comments, triggers, clicks, new contacts per day, top automations, plus Instagram account insights (reach, views, profile views, interactions, follower growth).
+- **Outgoing webhooks** (n8n, Make, Zapier…) for message/comment/contact/flow/post events, HMAC-signed.
+- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 40 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, plus `get_flow_guide` documentation.
+- Logs of incoming webhooks and background jobs, daily cleanup, Postgres-backed job queue with retries.
+
+## Instagram rules the app follows
+
+- You can DM a person only within **24 hours** of their last message to you (7 days with the HUMAN_AGENT tag for real human replies, if Meta approves that feature).
+- A comment allows **one private reply**, within 7 days. Further messages need the person to reply or tap a button.
+- Quick replies: max 13, 20 characters, text only. Button template: max 3 buttons. Ice breakers: max 4.
+- Broadcasts can only reach people inside the 24h window. Promotional mass messaging outside it is not allowed.
+
+## Meta app setup
+
+1. developers.facebook.com → My Apps → Create app → Other → Business. Add the **Instagram** product.
+2. Instagram → **API setup with Instagram login**. Copy the **Instagram app ID** and **Instagram app secret** into igauto → Settings → Meta app.
+3. **Set up Instagram business login**: add the OAuth redirect URI shown in igauto Settings (`https://igauto.aijaz.cloud/oauth/instagram/callback`).
+4. **Configure webhooks**: callback URL `https://igauto.aijaz.cloud/webhooks/instagram`, the verify token from igauto Settings. Subscribe to: `comments, live_comments, messages, messaging_postbacks, messaging_referral, messaging_seen, message_reactions, messaging_optins`.
+5. App settings → Basic: privacy policy URL `https://igauto.aijaz.cloud/privacy`, deauthorize and data deletion callback URLs from igauto Settings.
+6. Development mode: add your Instagram accounts as **Instagram testers** (App roles), accept the invite in the Instagram app (Settings → Apps and websites), then click **Connect account** in igauto.
+7. **Going live**: in Development mode Meta only delivers webhooks for people who have a role on the app, so automations will not fire for ordinary followers. To automate real followers, complete Business Verification and submit **App Review** for `instagram_business_basic`, `instagram_business_manage_messages`, `instagram_business_manage_comments`, `instagram_business_content_publish`, `instagram_business_manage_insights` with **Advanced Access**, then switch the app to Live. The HUMAN_AGENT tag needs the separate Human Agent permission.
+
+## Deploy (Docker, GitHub Actions)
+
+Production runs on the Hostinger VPS in `/docker/igauto` (shows in hPanel → VPS → Docker Manager as **igauto**):
+app + Postgres 16 + a daily `pg_dump` into `/docker/igauto/backups` (kept 14 days).
+The app has no public port; the existing **caddy-proxy** project joins the `igauto_edge` network and serves
+`https://igauto.aijaz.cloud` with a Let's Encrypt certificate.
+
+Deploys run on the VPS itself: the Docker Manager project **igauto-deployer** (`deploy/deployer-compose.yml`) pulls `main`
+from GitHub over HTTPS, runs `deploy/remote-deploy.sh` (builds the image on the VPS, keeps `.env`, data and backups)
+and `deploy/caddy-setup.sh` (idempotent: adds the igauto site to Caddy with a graceful reload, and saves it in
+`/docker/caddy-proxy/docker-compose.yml`), then exits. **To update: push to `main`, then Restart igauto-deployer in Docker Manager.**
+GitHub Actions (`.github/workflows/test.yml`) runs the test suite on every push.
+
+Secrets live only in `/docker/igauto/.env` on the VPS (created on the first deploy with random values):
+`APP_SECRET`, `POSTGRES_PASSWORD`, `SETUP_CODE`.
+
+**First login:** open https://igauto.aijaz.cloud, which asks for a setup code and your own email and password.
+The setup code is printed in the app log until the owner account exists: hPanel → VPS → Docker Manager → igauto → Logs
+(line "First-run setup code"). After the owner exists, setup is closed for good.
+
+## Connect an AI agent (MCP)
+
+Create an API key in Settings → API & MCP, then e.g. for Claude Code:
+
+```bash
+claude mcp add --transport http igauto https://igauto.aijaz.cloud/mcp --header "Authorization: Bearer iga_..."
+```
+
+The agent should start with the `get_flow_guide` tool, which documents the flow graph and automation formats.
+
+## Development
+
+```bash
+npm install
+# Postgres with db/user/password "igauto"
+npm run dev:server   # http://localhost:3000
+npm run dev:web      # http://localhost:5173 (proxies to :3000)
+npm test             # end-to-end tests against a fake Instagram API (needs database igauto_test)
+```
+
+`server/test/mock-graph.ts` is a fake Instagram Graph API + OAuth used by the tests; point `GRAPH_BASE_URL`, `IG_OAUTH_BASE_URL` and `IG_API_BASE_URL` at it to click through the app locally without a real Meta app.

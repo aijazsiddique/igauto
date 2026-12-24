@@ -1,0 +1,165 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CalendarClock, Plus, Trash2, XCircle, RotateCcw, ExternalLink, Image as ImageIcon } from 'lucide-react';
+import { api, qs, fmtDate } from '../lib/api';
+import { useAccounts } from '../lib/account';
+import { Badge, Empty, Field, Loading, Modal, PageHeader, Tabs, statusTone, useToast } from '../components/ui';
+import { UploadButton } from '../components/MessageEditor';
+
+const TYPES = [
+  { id: 'image', label: 'Photo post' },
+  { id: 'carousel', label: 'Carousel (2 to 10)' },
+  { id: 'reel', label: 'Reel' },
+  { id: 'story_image', label: 'Story (photo)' },
+  { id: 'story_video', label: 'Story (video)' },
+];
+
+export function PostsPage() {
+  const { accountId, accounts } = useAccounts();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [tab, setTab] = useState('scheduled');
+  const [open, setOpen] = useState(false);
+  const posts = useQuery({ queryKey: ['posts', accountId], queryFn: () => api.get<any[]>(`/posts${qs({ account_id: accountId })}`), refetchInterval: 10000 });
+  const igAcc = accountId || accounts[0]?.id;
+  const media = useQuery({ queryKey: ['ig-media', igAcc, 'posts'], queryFn: () => api.get(`/accounts/${igAcc}/media?limit=30`), enabled: tab === 'published' && !!igAcc, retry: false });
+  const act = useMutation({
+    mutationFn: ({ id, a }: { id: string; a: 'cancel' | 'retry' | 'delete' }) => (a === 'delete' ? api.del(`/posts/${id}`) : api.post(`/posts/${id}/${a}`)),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['posts'] }),
+    onError: (e: Error) => toast.error(e.message),
+  });
+  return (
+    <div>
+      <PageHeader
+        title="Publishing"
+        subtitle="Publish or schedule photos, carousels, reels and stories."
+        actions={<button className="btn-accent" onClick={() => setOpen(true)} disabled={!accounts.length}><Plus size={15} /> New post</button>}
+      />
+      <Tabs tabs={[{ id: 'scheduled', label: 'Scheduled & history' }, { id: 'published', label: 'On Instagram' }]} value={tab} onChange={setTab} />
+      {tab === 'scheduled' ? (
+        posts.isLoading ? <Loading /> : !posts.data?.length ? (
+          <Empty icon={<CalendarClock size={18} />} title="Nothing scheduled">Upload your media here or paste a public link, add a caption and pick a time.</Empty>
+        ) : (
+          <div className="card overflow-x-auto">
+            <table className="w-full">
+              <thead><tr><th className="th">Media</th><th className="th">Caption</th><th className="th">Type</th><th className="th">When</th><th className="th">Status</th><th className="th" /></tr></thead>
+              <tbody>
+                {posts.data.map((p) => (
+                  <tr key={p.id}>
+                    <td className="td">
+                      <div className="flex -space-x-2">
+                        {p.media_urls.slice(0, 3).map((u: string, i: number) => /\.(mp4|mov|webm)/i.test(u)
+                          ? <div key={i} className="w-10 h-10 rounded-md bg-ink text-white text-[9px] flex items-center justify-center border-2 border-white">video</div>
+                          : <img key={i} src={u} alt="" className="w-10 h-10 rounded-md object-cover border-2 border-white bg-line" />)}
+                      </div>
+                    </td>
+                    <td className="td text-xs max-w-xs truncate">{p.caption || <span className="text-muted">No caption</span>}<div className="text-muted">@{p.account_username}</div></td>
+                    <td className="td text-xs">{TYPES.find((t) => t.id === p.post_type)?.label}</td>
+                    <td className="td text-xs">{fmtDate(p.scheduled_at)}</td>
+                    <td className="td">
+                      <Badge tone={statusTone(p.status)}>{p.status}</Badge>
+                      {p.error && <div className="text-[11px] text-bad max-w-[200px] truncate" title={p.error}>{p.error}</div>}
+                    </td>
+                    <td className="td text-right whitespace-nowrap">
+                      {p.permalink && <a className="btn-ghost btn-sm" href={p.permalink} target="_blank" rel="noreferrer" title="Open"><ExternalLink size={14} /></a>}
+                      {p.status === 'scheduled' && <button className="btn-ghost btn-sm" onClick={() => act.mutate({ id: p.id, a: 'cancel' })} title="Cancel"><XCircle size={14} /></button>}
+                      {p.status === 'failed' && <button className="btn-ghost btn-sm" onClick={() => act.mutate({ id: p.id, a: 'retry' })} title="Retry"><RotateCcw size={14} /></button>}
+                      {p.status !== 'publishing' && <button className="btn-ghost btn-sm text-bad" onClick={() => confirm('Remove from the list? (Does not delete it from Instagram)') && act.mutate({ id: p.id, a: 'delete' })} title="Remove"><Trash2 size={14} /></button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : media.isLoading ? <Loading /> : media.error ? <p className="text-sm text-bad">{(media.error as Error).message}</p> : (
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+          {(media.data?.data ?? []).map((m: any) => (
+            <a key={m.id} href={m.permalink} target="_blank" rel="noreferrer" className="card overflow-hidden group">
+              {m.thumbnail_url || m.media_url ? <img src={m.thumbnail_url ?? m.media_url} alt="" className="aspect-square object-cover w-full" /> : <div className="aspect-square bg-line flex items-center justify-center"><ImageIcon size={18} /></div>}
+              <div className="p-2 text-[11px]">
+                <div className="truncate">{m.caption ?? ''}</div>
+                <div className="text-muted">❤ {m.like_count ?? 0} · 💬 {m.comments_count ?? 0}</div>
+              </div>
+            </a>
+          ))}
+        </div>
+      )}
+      {open && <PostEditor onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
+function PostEditor({ onClose }: { onClose: () => void }) {
+  const { accountId, accounts } = useAccounts();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [acc, setAcc] = useState(accountId || accounts[0]?.id || '');
+  const [type, setType] = useState('image');
+  const [urls, setUrls] = useState<string[]>(['']);
+  const [caption, setCaption] = useState('');
+  const [shareToFeed, setShareToFeed] = useState(true);
+  const [when, setWhen] = useState<'now' | 'later'>('later');
+  const [at, setAt] = useState('');
+  const limit = useQuery({ queryKey: ['publish-limit', acc], queryFn: () => api.get(`/accounts/${acc}/publishing-limit`), enabled: !!acc, retry: false });
+  const create = useMutation({
+    mutationFn: () =>
+      api.post('/posts', {
+        account_id: acc,
+        post_type: type,
+        media_urls: urls.map((u) => u.trim()).filter(Boolean),
+        caption,
+        share_to_feed: shareToFeed,
+        scheduled_at: when === 'later' && at ? new Date(at).toISOString() : undefined,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['posts'] });
+      toast.ok(when === 'now' ? 'Publishing…' : 'Scheduled');
+      onClose();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const multi = type === 'carousel';
+  const accept = type === 'reel' || type === 'story_video' ? 'video/mp4,video/quicktime' : multi ? 'image/jpeg,video/mp4' : 'image/jpeg';
+  const usage = limit.data?.data?.[0];
+  return (
+    <Modal open wide onClose={onClose} title="New post" footer={<>
+      <button className="btn-outline" onClick={onClose}>Cancel</button>
+      <button className="btn-accent" disabled={create.isPending || (when === 'later' && !at)} onClick={() => create.mutate()}>{when === 'now' ? 'Publish now' : 'Schedule'}</button>
+    </>}>
+      <div className="grid sm:grid-cols-2 gap-x-4">
+        <Field label="Account" hint={usage ? `${usage.quota_usage} of ${usage.config?.quota_total ?? 100} posts used in the last 24 hours` : undefined}>
+          <select className="input" value={acc} onChange={(e) => setAcc(e.target.value)}>
+            {accounts.map((a) => <option key={a.id} value={a.id}>@{a.username}</option>)}
+          </select>
+        </Field>
+        <Field label="Type">
+          <select className="input" value={type} onChange={(e) => { setType(e.target.value); setUrls(e.target.value === 'carousel' ? ['', ''] : ['']); }}>
+            {TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+          </select>
+        </Field>
+      </div>
+      <div className="label">Media {multi ? '(2 to 10 items)' : ''}</div>
+      <div className="space-y-2 mb-1">
+        {urls.map((u, i) => (
+          <div key={i} className="flex gap-2">
+            <input className="input" placeholder="https://… public JPEG or MP4 link" value={u} onChange={(e) => setUrls(urls.map((x, j) => (j === i ? e.target.value : x)))} />
+            <UploadButton accept={accept} label="" onUploaded={(url) => setUrls(urls.map((x, j) => (j === i ? url : x)))} />
+            {multi && urls.length > 2 && <button className="btn-ghost btn-sm" onClick={() => setUrls(urls.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={13} /></button>}
+          </div>
+        ))}
+        {multi && urls.length < 10 && <button className="btn-ghost btn-sm text-accent-2" onClick={() => setUrls([...urls, ''])}><Plus size={13} /> Add item</button>}
+      </div>
+      <p className="text-[11px] text-muted mb-4">Instagram downloads the file from this link, so it must be public. Photos must be JPEG. Reels: MP4, 3 to 90 seconds, 9:16 recommended.</p>
+      {!type.startsWith('story') && (
+        <Field label="Caption"><textarea className="input" rows={4} maxLength={2200} value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Write a caption… #hashtags @mentions" /></Field>
+      )}
+      {type === 'reel' && <label className="text-sm flex items-center gap-1.5 mb-3"><input type="checkbox" checked={shareToFeed} onChange={(e) => setShareToFeed(e.target.checked)} /> Also show in the main feed</label>}
+      <div className="flex gap-4 text-sm items-center flex-wrap">
+        <label className="flex items-center gap-1.5"><input type="radio" checked={when === 'now'} onChange={() => setWhen('now')} /> Publish now</label>
+        <label className="flex items-center gap-1.5"><input type="radio" checked={when === 'later'} onChange={() => setWhen('later')} /> Schedule</label>
+        {when === 'later' && <input type="datetime-local" className="input w-56" value={at} onChange={(e) => setAt(e.target.value)} aria-label="Publish at" />}
+      </div>
+    </Modal>
+  );
+}

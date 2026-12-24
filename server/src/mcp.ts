@@ -1,0 +1,285 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+import { sql } from './db.js';
+import { verifyApiKey } from './services/auth.js';
+import { logger } from './logger.js';
+import * as accounts from './services/accounts.js';
+import * as contacts from './services/contacts.js';
+import * as messaging from './services/messaging.js';
+import * as flows from './services/flows.js';
+import * as automations from './services/automations.js';
+import * as broadcasts from './services/broadcasts.js';
+import * as posts from './services/posts.js';
+import * as insights from './services/insights.js';
+import * as media from './services/media.js';
+import { HttpError } from './util/errors.js';
+
+export const FLOW_GUIDE = `
+# igauto flow graph format
+
+A flow is { "nodes": [...], "edges": [...] }. Every node has a unique "id", a "type", optional "position" {x,y} and "data".
+Edges connect nodes: { "source": nodeId, "sourceHandle": handle, "target": nodeId }.
+
+## Node types and their output handles
+- start      data {}                                      handles: "next"
+- message    data MessageData (see below)                 handles: "next" (continue immediately), "btn:<buttonId>" for each postback button, "qr:<quickReplyId>" for each quick reply
+- condition  data { match: "all"|"any", rules: [ { field, op, key?, value? } ] }   handles: "true", "false"
+             field: tag | custom_field | is_follower | is_following | username | subscribed | in_window
+             op: has | not_has (tag), eq | neq | contains | not_contains | gt | lt | is_set | not_set (custom_field/username), is_true | is_false (booleans)
+- action     data { actions: [ { type, tag?, key?, value?, minutes? } ] }   handles: "next"
+             type: add_tag | remove_tag | set_field | clear_field | subscribe | unsubscribe | pause_automation | resume_automation | notify
+- delay      data { seconds }                             handles: "next"   (the 24h window still applies when it resumes)
+- input      data { text, field_key, validation: any|email|phone|number|url, invalid_text?, quick_replies? }  handles: "next" (after a valid answer is saved to field_key)
+- randomizer data { branches: [ { id, weight } ] }        handles: "r:<branchId>"
+- webhook    data { url, method: POST|GET, headers?, save_to_field? }   handles: "next", "error". POSTs {account, contact, last_input}. The response may contain
+             { "messages": ["text" | MessageData], "set_fields": {..}, "add_tags": [..], "remove_tags": [..] } and those are applied (good for AI replies).
+- goto       data { flow_id }                             starts another flow
+- end        data {}
+
+## MessageData
+{ "text"?: string (max 1000 chars, supports {{first_name}}, {{username}}, {{name}}, {{field.KEY}}, fallback {{first_name|friend}}),
+  "buttons"?: [ { "id", "title" (<=20 chars), "type": "url"|"postback", "url"? } ]  (max 3, shown as a button template with the text),
+  "quick_replies"?: [ { "id", "title" } ] (max 13, text only, ignored when buttons are present),
+  "media"?: [ { "type": "image"|"video"|"audio"|"file", "url" } ]  (sent before the text),
+  "cards"?: [ { "title", "subtitle"?, "image_url"?, "url"?, "buttons"? } ] (carousel, max 10) }
+
+## Instagram rules the engine enforces
+- You can only DM someone within 24 hours of their last message to you.
+- A comment automation sends ONE private reply. To continue, the first message should have a postback button
+  (e.g. "Send me the link"); the tap opens the 24h window and the flow continues from that button's edge.
+- Quick replies and postback buttons can only be used inside flows.
+
+## Example: comment "LINK" -> DM with button -> follow check -> send link
+{
+ "nodes": [
+  {"id":"start","type":"start","data":{}},
+  {"id":"m1","type":"message","data":{"text":"Hey {{first_name}}! Tap below and I'll send it 👇","buttons":[{"id":"b1","title":"Send me the link","type":"postback"}]}},
+  {"id":"c1","type":"condition","data":{"match":"all","rules":[{"field":"is_follower","op":"is_true"}]}},
+  {"id":"m2","type":"message","data":{"text":"Here you go: https://example.com"}},
+  {"id":"m3","type":"message","data":{"text":"Please follow us first, then tap again 🙏","buttons":[{"id":"b2","title":"I followed","type":"postback"}]}},
+  {"id":"a1","type":"action","data":{"actions":[{"type":"add_tag","tag":"lead"}]}}
+ ],
+ "edges": [
+  {"source":"start","sourceHandle":"next","target":"m1"},
+  {"source":"m1","sourceHandle":"btn:b1","target":"c1"},
+  {"source":"c1","sourceHandle":"true","target":"m2"},
+  {"source":"c1","sourceHandle":"false","target":"m3"},
+  {"source":"m3","sourceHandle":"btn:b2","target":"c1"},
+  {"source":"m2","sourceHandle":"next","target":"a1"}
+ ]
+}
+
+# Automations (triggers)
+trigger_type: comment | live_comment | dm_keyword | story_reply | story_mention | default_reply | welcome | ref_url | ice_breaker
+config keys: keywords[], match (contains|exact|starts_with|any), media_mode (any|specific), media_ids[], public_reply_enabled,
+public_replies[] (random pick, for comments), dm_enabled, once_per_contact, cooldown_minutes, add_tags[], ref (ref_url: ig.me/USERNAME?ref=VALUE),
+question (ice_breaker, max 4 per account), exclude_replies, message (inline MessageData with link buttons only, used when no flow_id).
+An automation runs either flow_id or config.message.
+`;
+
+function ok(data: unknown) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
+}
+
+function fail(err: unknown) {
+  const msg = err instanceof HttpError ? `${err.message}${err.details ? ' ' + JSON.stringify(err.details) : ''}` : (err as Error)?.message ?? String(err);
+  return { content: [{ type: 'text' as const, text: `Error: ${msg}` }], isError: true };
+}
+
+type Handler<A> = (args: A) => Promise<unknown>;
+function wrap<A>(fn: Handler<A>) {
+  return async (args: A) => {
+    try {
+      return ok(await fn(args));
+    } catch (err) {
+      return fail(err);
+    }
+  };
+}
+
+const accountRef = z.string().describe('Instagram account: id from list_accounts, Instagram id, or @username');
+const messageData = z
+  .object({
+    text: z.string().optional(),
+    buttons: z.array(z.object({ id: z.string(), title: z.string(), type: z.enum(['url', 'postback']), url: z.string().optional() })).optional(),
+    quick_replies: z.array(z.object({ id: z.string(), title: z.string() })).optional(),
+    media: z.array(z.object({ type: z.enum(['image', 'video', 'audio', 'file']), url: z.string() })).optional(),
+    cards: z.array(z.any()).optional(),
+  })
+  .describe('MessageData, see get_flow_guide');
+
+async function acc(ref?: string) {
+  return ref ? accounts.resolveAccount(ref) : undefined;
+}
+
+export function buildMcpServer(): McpServer {
+  const server = new McpServer(
+    { name: 'igauto', version: '1.0.0' },
+    {
+      instructions:
+        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window.',
+    },
+  );
+  const t = server.registerTool.bind(server) as any;
+
+  t('get_flow_guide', { title: 'Flow and automation format', description: 'Documentation for flow graphs, node types, MessageData and automation configs, with an example. Read this before creating flows or automations.', inputSchema: {} },
+    wrap(async () => FLOW_GUIDE));
+
+  // ---- accounts ----
+  t('list_accounts', { description: 'List connected Instagram professional accounts and their status.', inputSchema: {} }, wrap(() => accounts.listAccounts()));
+  t('sync_account', { description: 'Refresh an account profile (followers, picture) from Instagram.', inputSchema: { account: accountRef } },
+    wrap(async (a: any) => accounts.syncAccount((await acc(a.account))!.id)));
+  t('set_account_automation', { description: 'Turn all automations for an account on or off.', inputSchema: { account: accountRef, enabled: z.boolean() } },
+    wrap(async (a: any) => accounts.updateAccount((await acc(a.account))!.id, { automation_enabled: a.enabled })));
+  t('get_account_insights', { description: 'Instagram account insights (reach, views, profile views, interactions, follower growth) for up to 30 days.', inputSchema: { account: accountRef, days: z.number().int().min(1).max(30).optional() } },
+    wrap(async (a: any) => insights.accountInsights((await acc(a.account))!.id, a.days ?? 28)));
+
+  // ---- media & comments ----
+  t('list_media', { description: 'List recent posts/reels of an account (ids are needed for post-specific comment automations).', inputSchema: { account: accountRef, limit: z.number().int().min(1).max(100).optional(), after: z.string().optional() } },
+    wrap(async (a: any) => media.listIgMedia((await acc(a.account))!.id, a.limit ?? 25, a.after)));
+  t('get_media_insights', { description: 'Insights (reach, views, likes, comments, shares, saves) for one post or reel.', inputSchema: { account: accountRef, media_id: z.string() } },
+    wrap(async (a: any) => insights.mediaInsights((await acc(a.account))!.id, a.media_id)));
+  t('list_post_comments', { description: 'List comments on a post from Instagram.', inputSchema: { account: accountRef, media_id: z.string(), limit: z.number().int().max(100).optional() } },
+    wrap(async (a: any) => media.listIgComments((await acc(a.account))!.id, a.media_id, a.limit ?? 50)));
+  t('list_recent_comments', { description: 'Comments received through webhooks (newest first), with whether a reply/DM was sent.', inputSchema: { account: accountRef.optional(), limit: z.number().int().max(500).optional() } },
+    wrap(async (a: any) => media.recentComments({ accountId: (await acc(a.account))?.id, limit: a.limit })));
+  t('reply_to_comment', { description: 'Post a public reply to a comment.', inputSchema: { account: accountRef, comment_id: z.string(), message: z.string().min(1).max(2200) } },
+    wrap(async (a: any) => media.replyComment((await acc(a.account))!.id, a.comment_id, a.message)));
+  t('moderate_comment', { description: 'Hide, unhide or delete a comment.', inputSchema: { account: accountRef, comment_id: z.string(), action: z.enum(['hide', 'unhide', 'delete']) } },
+    wrap(async (a: any) => {
+      const id = (await acc(a.account))!.id;
+      if (a.action === 'delete') return media.deleteComment(id, a.comment_id);
+      return media.hideComment(id, a.comment_id, a.action === 'hide');
+    }));
+
+  // ---- inbox & contacts ----
+  t('list_conversations', { description: 'Inbox: contacts with messages, newest first. in_window=true means you can message them now.', inputSchema: { account: accountRef.optional(), unread_only: z.boolean().optional(), search: z.string().optional(), limit: z.number().int().max(200).optional() } },
+    wrap(async (a: any) => messaging.listConversations({ accountId: (await acc(a.account))?.id, unreadOnly: a.unread_only, search: a.search, limit: a.limit })));
+  t('get_conversation', { description: 'Message history with one contact (oldest first).', inputSchema: { contact_id: z.string().uuid(), limit: z.number().int().max(200).optional() } },
+    wrap(async (a: any) => ({ contact: await contacts.contactDetail(a.contact_id), messages: await messaging.listMessages(a.contact_id, a.limit ?? 50) })));
+  t('send_message', { description: 'Send a DM to a contact. Only works within 24h of their last message (or 7 days with human_agent=true if your app has the Human Agent permission).', inputSchema: { contact_id: z.string().uuid(), message: messageData, human_agent: z.boolean().optional() } },
+    wrap(async (a: any) => {
+      const c = await contacts.getContact(a.contact_id);
+      const account = await accounts.getAccount(c.account_id);
+      const parsed = flows.messageDataSchema.parse(a.message);
+      if ((parsed.buttons ?? []).some((b) => b.type === 'postback')) throw new HttpError(400, 'Use link buttons here; postback buttons work inside flows');
+      return { message_ids: await messaging.sendMessageData(account, c, parsed as messaging.MessageData, { source: 'mcp', humanAgent: a.human_agent }) };
+    }));
+  t('list_contacts', { description: 'Search contacts (people who messaged or commented).', inputSchema: { account: accountRef.optional(), search: z.string().optional(), tag: z.string().optional(), in_window_only: z.boolean().optional(), limit: z.number().int().max(500).optional(), offset: z.number().int().optional() } },
+    wrap(async (a: any) => contacts.listContacts({ accountId: (await acc(a.account))?.id, search: a.search, tag: a.tag, inWindowOnly: a.in_window_only, limit: a.limit, offset: a.offset })));
+  t('get_contact', { description: 'Contact details: tags, custom fields, follow status, recent flow runs.', inputSchema: { contact_id: z.string().uuid() } },
+    wrap((a: any) => contacts.contactDetail(a.contact_id)));
+  t('update_contact', { description: 'Add/remove tags, set custom fields, notes, subscription, or pause automations for a contact (live chat takeover).', inputSchema: { contact_id: z.string().uuid(), add_tags: z.array(z.string()).optional(), remove_tags: z.array(z.string()).optional(), fields: z.record(z.string(), z.any()).optional(), notes: z.string().optional(), subscribed: z.boolean().optional(), pause_automation_minutes: z.number().int().nullable().optional() } },
+    wrap((a: any) => { const { contact_id, ...patch } = a; return contacts.updateContact(contact_id, patch); }));
+  t('list_tags', { description: 'All tags with contact counts.', inputSchema: {} },
+    wrap(() => sql`SELECT t.name, t.color, (SELECT count(*)::int FROM contact_tags ct WHERE ct.tag_id = t.id) AS contacts FROM tags t ORDER BY t.name`));
+  t('list_custom_fields', { description: 'Custom field definitions.', inputSchema: {} }, wrap(() => sql`SELECT key, name, type FROM custom_fields ORDER BY name`));
+  t('create_custom_field', { description: 'Define a custom field.', inputSchema: { key: z.string().regex(/^[a-zA-Z0-9_]{1,64}$/), name: z.string(), type: z.enum(['text', 'number', 'email', 'phone', 'date', 'boolean']).optional() } },
+    wrap((a: any) => sql`INSERT INTO custom_fields (key, name, type) VALUES (${a.key}, ${a.name}, ${a.type ?? 'text'}) ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, type = EXCLUDED.type RETURNING key, name, type`));
+
+  // ---- flows ----
+  t('list_flows', { description: 'List flows.', inputSchema: { account: accountRef.optional() } }, wrap(async (a: any) => flows.listFlows((await acc(a.account))?.id)));
+  t('get_flow', { description: 'Get a flow including its graph.', inputSchema: { flow_id: z.string().uuid() } }, wrap((a: any) => flows.getFlow(a.flow_id)));
+  t('create_flow', { description: 'Create a flow from a graph (see get_flow_guide). Leave account empty to share it across accounts.', inputSchema: { name: z.string(), description: z.string().optional(), account: accountRef.optional(), graph: z.object({ nodes: z.array(z.any()), edges: z.array(z.any()) }) } },
+    wrap(async (a: any) => flows.createFlow({ name: a.name, description: a.description, account_id: (await acc(a.account))?.id ?? null, graph: a.graph })));
+  t('update_flow', { description: 'Replace a flow graph and/or rename it.', inputSchema: { flow_id: z.string().uuid(), name: z.string().optional(), description: z.string().optional(), graph: z.object({ nodes: z.array(z.any()), edges: z.array(z.any()) }).optional() } },
+    wrap((a: any) => flows.updateFlow(a.flow_id, { name: a.name, description: a.description, graph: a.graph })));
+  t('delete_flow', { description: 'Delete a flow.', inputSchema: { flow_id: z.string().uuid() } }, wrap(async (a: any) => { await flows.deleteFlow(a.flow_id); return { ok: true }; }));
+  t('get_flow_stats', { description: 'Runs, completions, button clicks for a flow.', inputSchema: { flow_id: z.string().uuid() } }, wrap((a: any) => flows.flowStats(a.flow_id)));
+  t('start_flow_for_contact', { description: 'Start a flow for a contact now (contact must be inside the 24h window).', inputSchema: { flow_id: z.string().uuid(), contact_id: z.string().uuid() } },
+    wrap(async (a: any) => {
+      const c = await contacts.getContact(a.contact_id);
+      if (!contacts.inWindow(c)) throw new messaging.OutsideWindowError();
+      return { run_id: await flows.startFlow(a.flow_id, await accounts.getAccount(c.account_id), c, { trigger: 'mcp' }) };
+    }));
+
+  // ---- automations ----
+  const autoInput = {
+    name: z.string(),
+    trigger_type: z.enum(automations.TRIGGER_TYPES),
+    account: accountRef.optional().describe('Leave empty to apply to all accounts'),
+    flow_id: z.string().uuid().nullable().optional(),
+    config: z.record(z.string(), z.any()).optional().describe('See get_flow_guide, "Automations" section'),
+    active: z.boolean().optional(),
+    priority: z.number().int().optional(),
+  };
+  t('list_automations', { description: 'List automations (triggers) with how often they fired.', inputSchema: { account: accountRef.optional() } },
+    wrap(async (a: any) => automations.listAutomations((await acc(a.account))?.id)));
+  t('get_automation', { description: 'Get one automation with stats.', inputSchema: { automation_id: z.string().uuid() } },
+    wrap(async (a: any) => ({ ...(await automations.getAutomation(a.automation_id)), stats: await automations.automationStats(a.automation_id) })));
+  t('create_automation', { description: 'Create a trigger such as comment keyword -> DM, DM keyword, story mention/reply, welcome, default reply, ig.me ref link or ice breaker.', inputSchema: autoInput },
+    wrap(async (a: any) => automations.createAutomation({ name: a.name, trigger_type: a.trigger_type, account_id: (await acc(a.account))?.id ?? null, flow_id: a.flow_id ?? null, config: a.config ?? {}, active: a.active, priority: a.priority })));
+  t('update_automation', { description: 'Update fields of an automation (only the ones you pass).', inputSchema: { automation_id: z.string().uuid(), ...Object.fromEntries(Object.entries(autoInput).map(([k, v]) => [k, (v as any).optional()])) } },
+    wrap(async (a: any) => {
+      const patch: any = {};
+      for (const k of ['name', 'trigger_type', 'flow_id', 'config', 'active', 'priority']) if (a[k] !== undefined) patch[k] = a[k];
+      if (a.account !== undefined) patch.account_id = a.account ? (await acc(a.account))!.id : null;
+      return automations.updateAutomation(a.automation_id, patch);
+    }));
+  t('delete_automation', { description: 'Delete an automation.', inputSchema: { automation_id: z.string().uuid() } },
+    wrap(async (a: any) => { await automations.deleteAutomation(a.automation_id); return { ok: true }; }));
+
+  // ---- broadcasts ----
+  const segment = z.object({ tags_any: z.array(z.string()).optional(), tags_all: z.array(z.string()).optional(), exclude_tags: z.array(z.string()).optional(), field_equals: z.record(z.string(), z.string()).optional(), is_follower: z.boolean().optional() });
+  t('preview_broadcast_audience', { description: 'How many contacts match a segment and how many are reachable now (inside the 24h window).', inputSchema: { account: accountRef, segment: segment.optional() } },
+    wrap(async (a: any) => broadcasts.previewSegment((await acc(a.account))!.id, a.segment ?? {})));
+  t('create_broadcast', { description: 'Send a message or flow to a segment. Only contacts inside the 24h window receive it (Instagram rule); others are skipped.', inputSchema: { account: accountRef, name: z.string(), flow_id: z.string().uuid().optional(), message: messageData.optional(), segment: segment.optional(), send_now: z.boolean().optional(), scheduled_at: z.string().optional().describe('ISO time with offset') } },
+    wrap(async (a: any) => broadcasts.createBroadcast({ account_id: (await acc(a.account))!.id, name: a.name, flow_id: a.flow_id ?? null, message: a.message ?? null, segment: a.segment ?? {}, scheduled_at: a.scheduled_at ?? null }, !!a.send_now)));
+  t('list_broadcasts', { description: 'Broadcasts with delivery counts.', inputSchema: { account: accountRef.optional() } }, wrap(async (a: any) => broadcasts.listBroadcasts((await acc(a.account))?.id)));
+
+  // ---- publishing ----
+  t('schedule_post', { description: 'Publish now or schedule an image, carousel, reel or story. media_urls must be public URLs (JPEG for images, MP4 for video).', inputSchema: { account: accountRef, post_type: z.enum(posts.POST_TYPES), media_urls: z.array(z.string().url()).min(1).max(10), caption: z.string().optional(), scheduled_at: z.string().optional().describe('ISO time with offset; omit to publish now'), share_to_feed: z.boolean().optional() } },
+    wrap(async (a: any) => posts.createPost({ account_id: (await acc(a.account))!.id, post_type: a.post_type, media_urls: a.media_urls, caption: a.caption ?? '', scheduled_at: a.scheduled_at, share_to_feed: a.share_to_feed ?? true })));
+  t('list_scheduled_posts', { description: 'Scheduled and published posts.', inputSchema: { account: accountRef.optional() } }, wrap(async (a: any) => posts.listPosts((await acc(a.account))?.id)));
+  t('cancel_scheduled_post', { description: 'Cancel a scheduled post.', inputSchema: { post_id: z.string().uuid() } }, wrap((a: any) => posts.cancelPost(a.post_id)));
+  t('get_publishing_limit', { description: 'How many posts the account can still publish in the current 24h period.', inputSchema: { account: accountRef } },
+    wrap(async (a: any) => posts.publishingLimit((await acc(a.account))!.id)));
+
+  // ---- analytics ----
+  t('get_analytics', { description: 'Automation analytics: messages, comments, triggers, clicks, new contacts per day, top automations.', inputSchema: { account: accountRef.optional(), days: z.number().int().min(1).max(365).optional() } },
+    wrap(async (a: any) => insights.overview({ accountId: (await acc(a.account))?.id, days: a.days })));
+
+  return server;
+}
+
+async function authorize(req: FastifyRequest, reply: FastifyReply): Promise<boolean> {
+  const auth = String(req.headers.authorization ?? '');
+  const headerKey = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : undefined;
+  const key = await verifyApiKey(headerKey ?? String(req.headers['x-api-key'] ?? ''));
+  if (!key) {
+    reply.code(401).header('WWW-Authenticate', 'Bearer').send({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized: pass your igauto API key as "Authorization: Bearer iga_..."' }, id: null });
+    return false;
+  }
+  return true;
+}
+
+export async function mcpRoutes(app: FastifyInstance) {
+  app.post('/mcp', async (req, reply) => {
+    if (!(await authorize(req, reply))) return;
+    const server = buildMcpServer();
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    reply.hijack();
+    reply.raw.on('close', () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req.raw, reply.raw, req.body);
+    } catch (err) {
+      logger.error({ err }, 'mcp request failed');
+      if (!reply.raw.headersSent) {
+        reply.raw.writeHead(500, { 'Content-Type': 'application/json' });
+        reply.raw.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+      }
+    }
+  });
+  const notAllowed = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!(await authorize(req, reply))) return;
+    reply.code(405).header('Allow', 'POST').send({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed (stateless server: use POST)' }, id: null });
+  };
+  app.get('/mcp', notAllowed);
+  app.delete('/mcp', notAllowed);
+}

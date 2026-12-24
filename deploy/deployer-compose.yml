@@ -1,0 +1,40 @@
+# Hostinger Docker Manager project "igauto-deployer".
+# Each run (Start/Restart in Docker Manager) pulls the latest code of the public GitHub repo
+# aijazsiddique/igauto over HTTPS, builds and restarts the igauto project in /docker/igauto,
+# and makes sure Caddy serves igauto.aijaz.cloud. Then it exits. Secrets stay in /docker/igauto/.env.
+services:
+  deployer:
+    image: docker:27-cli
+    restart: "no"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /docker:/docker
+    environment:
+      REPO: https://github.com/aijazsiddique/igauto.git
+      BRANCH: main
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        apk add --no-cache -q git python3 openssl bash curl >/dev/null
+        n=0
+        until git ls-remote --exit-code "$$REPO" "refs/heads/$$BRANCH" >/dev/null 2>&1; do
+          n=$$((n+1))
+          if [ $$n -gt 60 ]; then echo "Gave up waiting for the repo"; exit 1; fi
+          [ $$((n % 6)) -eq 1 ] && echo "Waiting for code on $$BRANCH..."
+          sleep 10
+        done
+        SRC=/docker/igauto-deployer/src
+        if [ -d $$SRC/.git ]; then
+          git -C $$SRC fetch -q --depth 1 origin $$BRANCH
+          git -C $$SRC reset -q --hard FETCH_HEAD
+        else
+          mkdir -p /docker/igauto-deployer
+          git clone -q --depth 1 -b $$BRANCH "$$REPO" $$SRC
+        fi
+        echo "Deploying commit $$(git -C $$SRC rev-parse --short HEAD)"
+        tar czf /tmp/igauto.tgz -C $$SRC --exclude=.git .
+        bash $$SRC/deploy/remote-deploy.sh
+        bash $$SRC/deploy/caddy-setup.sh
+        echo "DEPLOY OK"

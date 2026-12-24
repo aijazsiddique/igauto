@@ -1,0 +1,35 @@
+# igauto: progress and hand-off
+
+Instagram DM and comment automation app for Aijaz, to run at https://igauto.aijaz.cloud on his Hostinger VPS.
+Official Instagram API with Instagram Login only. Full feature list and setup: README.md.
+
+## Status (2026-12-24, end of build session)
+- [x] Plan
+- [x] Backend (Fastify 5 + Postgres 16, Node 22, TypeScript) — auth, Meta app settings, multi-account OAuth, webhooks,
+      flow engine, automations, inbox, contacts, broadcasts, publishing, analytics, outgoing webhooks, REST API, MCP at /mcp
+- [x] Web app (React 19 + Vite + Tailwind v4 + React Flow canvas), built into dist/web and served by the server
+- [x] Tests: `npm test` → 14/14 end-to-end tests pass (fake Instagram API in server/test/mock-graph.ts)
+- [x] Headless UI test (jsdom, no real browser available in the build sandbox): all 16 pages render with no errors;
+      created a comment→DM automation through the UI, it fired on a signed fake webhook (public reply + private DM),
+      flow canvas opened and saved, inbox reply sent, pause bot works, API key created and MCP call worked.
+      Scripts kept in e2e/ (seed.sh, simulate.mjs, smoke.mjs, interact.mjs).
+- [x] Docker: runtime image + docker-compose (app + postgres) started and passed /healthz in the sandbox.
+      Full `docker build` could not run npm inside the sandbox's containers (no registry access there); it should work on a normal VPS.
+- [ ] Deploy to the VPS (next session, with the Hostinger tools)
+- [ ] Real-browser test on https://igauto.aijaz.cloud after deploy (Aijaz has to create his own owner password; never type it for him)
+
+## Deploy plan for the next session
+1. Look at the VPS first: what already runs (docker ps, nginx/caddy/traefik on 80/443, n8n?). Do not stop or replace existing services; ask Aijaz before anything that changes them.
+2. DNS: A record igauto.aijaz.cloud → VPS IP (aijaz.cloud DNS may be on Hostinger or Cloudflare; check).
+3. Copy the project to /opt/igauto (whole folder except node_modules/dist), run `./deploy/deploy.sh` twice (first run writes .env with random secrets; set PUBLIC_URL=https://igauto.aijaz.cloud, pick a free APP_PORT).
+4. Reverse proxy + HTTPS using whatever the server already uses (deploy/nginx-igauto.conf, deploy/Caddyfile.snippet or deploy/traefik-labels.yml).
+5. Check https://igauto.aijaz.cloud/healthz → {"ok":true}, then browser-test.
+6. Aijaz then: creates his owner account, adds the Instagram app ID/secret, pastes the URLs into his Meta app (README "Meta app setup"), connects his Instagram accounts.
+
+## Important caveat to tell Aijaz
+In Meta Development mode, webhooks only arrive for people with a role on the app, so automations will not fire for ordinary followers
+until App Review (instagram_business_* permissions, Advanced Access) and Business Verification are done.
+
+## Run locally
+Postgres DB `igauto` (user/pass igauto) and `igauto_test` for tests. `npm install`, `npm run build`, `npm test`.
+Dev: `npm run dev:server` + `npm run dev:web`.

@@ -1,0 +1,8 @@
+# Add to an existing Caddyfile (Caddy gets the HTTPS certificate automatically)
+igauto.aijaz.cloud {
+    encode gzip
+    request_body {
+        max_size 30MB
+    }
+    reverse_proxy 127.0.0.1:3010
+}

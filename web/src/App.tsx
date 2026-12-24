@@ -1,0 +1,74 @@
+import { useEffect } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from './lib/api';
+import { AccountProvider } from './lib/account';
+import { Layout } from './components/Layout';
+import { Loading } from './components/ui';
+import { LoginPage, SetupPage } from './pages/Auth';
+import { DashboardPage } from './pages/Dashboard';
+import { AccountsPage } from './pages/Accounts';
+import { InboxPage } from './pages/Inbox';
+import { ContactsPage } from './pages/Contacts';
+import { AutomationsPage } from './pages/Automations';
+import { FlowsPage } from './pages/Flows';
+import { FlowEditorPage } from './pages/FlowEditor';
+import { BroadcastsPage } from './pages/Broadcasts';
+import { PostsPage } from './pages/Posts';
+import { CommentsPage } from './pages/Comments';
+import { AnalyticsPage } from './pages/Analytics';
+import { SettingsPage } from './pages/Settings';
+
+export function App() {
+  const qc = useQueryClient();
+  const loc = useLocation();
+  const { data, isLoading, refetch } = useQuery({ queryKey: ['auth'], queryFn: api.auth.status, staleTime: 60_000 });
+
+  useEffect(() => {
+    const h = () => refetch();
+    window.addEventListener('igauto:unauthorized', h);
+    return () => window.removeEventListener('igauto:unauthorized', h);
+  }, [refetch]);
+
+  if (isLoading || !data) return <Loading />;
+  if (data.setup_required) {
+    return (
+      <Routes>
+        <Route path="/setup" element={<SetupPage codeRequired={data.setup_code_required} onDone={() => qc.invalidateQueries()} />} />
+        <Route path="*" element={<Navigate to="/setup" replace />} />
+      </Routes>
+    );
+  }
+  if (!data.user) {
+    return (
+      <Routes>
+        <Route path="/login" element={<LoginPage onDone={() => qc.invalidateQueries()} />} />
+        <Route path="*" element={<Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />} />
+      </Routes>
+    );
+  }
+  return (
+    <AccountProvider>
+      <Layout user={data.user}>
+        <Routes>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/accounts" element={<AccountsPage />} />
+          <Route path="/inbox" element={<InboxPage />} />
+          <Route path="/inbox/:contactId" element={<InboxPage />} />
+          <Route path="/contacts" element={<ContactsPage />} />
+          <Route path="/automations" element={<AutomationsPage />} />
+          <Route path="/flows" element={<FlowsPage />} />
+          <Route path="/flows/:id" element={<FlowEditorPage />} />
+          <Route path="/broadcasts" element={<BroadcastsPage />} />
+          <Route path="/posts" element={<PostsPage />} />
+          <Route path="/comments" element={<CommentsPage />} />
+          <Route path="/analytics" element={<AnalyticsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/login" element={<Navigate to="/" replace />} />
+          <Route path="/setup" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Layout>
+    </AccountProvider>
+  );
+}

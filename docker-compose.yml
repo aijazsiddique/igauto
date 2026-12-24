@@ -1,0 +1,78 @@
+# igauto production stack: app + Postgres + daily database backup.
+# The app has no host port. Caddy on the VPS joins the shared "igauto_edge" network and sends
+# https://igauto.aijaz.cloud to igauto-app-1:3000. For a local trial add a ports: mapping to the app.
+name: igauto
+
+x-logging: &logging
+  options: { max-size: 10m, max-file: "5" }
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: igauto
+      POSTGRES_USER: igauto
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U igauto -d igauto"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  app:
+    build: .
+    image: igauto:latest
+    init: true
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://igauto:${POSTGRES_PASSWORD}@db:5432/igauto
+      UPLOAD_DIR: /data/uploads
+      PORT: 3000
+    volumes:
+      - uploads:/data/uploads
+    networks:
+      - default
+      - edge
+    stop_grace_period: 30s
+    logging: *logging
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    init: true
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+    command:
+      - sh
+      - -c
+      - |
+        while true; do
+          sleep 3600
+          file=/backups/igauto-$$(date +%F).dump
+          if [ ! -f $$file ]; then
+            if pg_dump -h db -U igauto -Fc igauto > $$file.part; then mv $$file.part $$file; else echo "Backup failed"; fi
+          fi
+          find /backups -name 'igauto-*.dump' -mtime +14 -delete
+        done
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  db_data:
+  uploads:
+
+networks:
+  edge:
+    name: igauto_edge

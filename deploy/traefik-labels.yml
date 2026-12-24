@@ -1,0 +1,9 @@
+# If the VPS already runs Traefik (common with Hostinger's n8n template), add these to the app service
+# in docker-compose.yml instead of publishing a port, and join Traefik's network.
+#   labels:
+#     - traefik.enable=true
+#     - traefik.http.routers.igauto.rule=Host(`igauto.aijaz.cloud`)
+#     - traefik.http.routers.igauto.entrypoints=websecure
+#     - traefik.http.routers.igauto.tls.certresolver=mytlschallenge
+#     - traefik.http.services.igauto.loadbalancer.server.port=3000
+#   networks: [default, traefik_net]   # use the network name Traefik is on
