@@ -103,16 +103,11 @@ test('meta app settings and webhook verification', async () => {
   assert.ok(!JSON.stringify(row.value).includes(APP_SECRET), 'secret encrypted at rest');
 });
 
-test('a wrong app ID is reported in igauto instead of on Instagram', async () => {
-  let r = await api('PUT', '/settings/meta-app', { app_id: '999999999999999', app_secret: APP_SECRET });
-  assert.equal(r.statusCode, 200, r.body);
-  r = await app.inject({ method: 'GET', url: '/oauth/instagram/start', headers: { cookie } });
-  assert.equal(r.statusCode, 302);
-  assert.match(decodeURIComponent(r.headers.location), /^\/settings\?error=Instagram did not accept the app ID/);
-  r = await app.inject({ method: 'GET', url: '/oauth/instagram/callback?error=access_denied&error_reason=user_denied&state=x', headers: { cookie } });
+test('Instagram login errors come back as plain messages', async () => {
+  let r = await app.inject({ method: 'GET', url: '/oauth/instagram/callback?error=access_denied&error_reason=user_denied&state=x', headers: { cookie } });
   assert.match(decodeURIComponent(r.headers.location), /cancelled/);
-  r = await api('PUT', '/settings/meta-app', { app_id: '1234567890123', app_secret: APP_SECRET });
-  assert.equal(r.statusCode, 200, r.body);
+  r = await app.inject({ method: 'GET', url: '/oauth/instagram/callback?error=invalid_request&error_description=Invalid%20platform%20app&state=x', headers: { cookie } });
+  assert.match(decodeURIComponent(r.headers.location).replace(/\+/g, ' '), /Instagram did not accept the app ID/);
 });
 
 test('connect Instagram account through OAuth', async () => {

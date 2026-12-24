@@ -63,26 +63,6 @@ export function friendlyOauthError(message: string): string {
   return `Instagram refused the login request: ${message}`;
 }
 
-/**
- * Ask Instagram for the login page without following redirects. When the app ID or redirect URI is wrong,
- * Instagram redirects to an error page; we show that error in igauto instead. Any other answer (or a network
- * problem) lets the normal login go ahead.
- */
-export async function precheckAuthorize(url: string): Promise<string | null> {
-  try {
-    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { 'user-agent': 'Mozilla/5.0 (igauto login check)' } });
-    const loc = r.headers.get('location') ?? '';
-    if (r.status >= 300 && r.status < 400 && loc.includes('/oauth/authorize/third_party/error')) {
-      const msg = new URL(loc, url).searchParams.get('message') ?? 'unknown error';
-      logger.warn({ msg }, 'instagram rejected the authorize request');
-      return friendlyOauthError(msg);
-    }
-  } catch {
-    // ignore: let the browser go to Instagram
-  }
-  return null;
-}
-
 export async function publicRoutes(app: FastifyInstance) {
   app.get('/healthz', async () => {
     await sql`SELECT 1`;
@@ -142,10 +122,7 @@ export async function publicRoutes(app: FastifyInstance) {
     if (!meta) return reply.redirect('/settings?error=' + encodeURIComponent('Add your Meta app ID and secret first'));
     const state = randomToken(24);
     await sql`INSERT INTO oauth_states (state, user_id) VALUES (${state}, ${user.id})`;
-    const url = buildAuthorizeUrl(meta.appId, urls().oauthRedirectUrl, state);
-    const problem = await precheckAuthorize(url);
-    if (problem) return reply.redirect('/settings?error=' + encodeURIComponent(problem));
-    return reply.redirect(url);
+    return reply.redirect(buildAuthorizeUrl(meta.appId, urls().oauthRedirectUrl, state));
   });
 
   app.get('/oauth/instagram/callback', async (req, reply) => {
