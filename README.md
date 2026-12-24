@@ -30,8 +30,8 @@ It uses only Meta's official **Instagram API with Instagram Login** (graph.insta
 
 ## Meta app setup
 
-1. developers.facebook.com → My Apps → Create app → Other → Business. Add the **Instagram** product.
-2. Instagram → **API setup with Instagram login**. Copy the **Instagram app ID** and **Instagram app secret** into igauto → Settings → Meta app.
+1. developers.facebook.com → My Apps → Create app → use case **Manage messaging & content on Instagram** (older flow: type Business, then add the **Instagram** product).
+2. Open the use case → **API setup with Instagram business login**. Copy the **Instagram app ID** and **Instagram app secret** from that page into igauto → Settings → Meta app. Do not use the Facebook App ID from App settings → Basic: Instagram answers "Invalid platform app" if you do.
 3. **Set up Instagram business login**: add the OAuth redirect URI shown in igauto Settings (`https://igauto.aijaz.cloud/oauth/instagram/callback`).
 4. **Configure webhooks**: callback URL `https://igauto.aijaz.cloud/webhooks/instagram`, the verify token from igauto Settings. Subscribe to: `comments, live_comments, messages, messaging_postbacks, messaging_referral, messaging_seen, message_reactions, messaging_optins`.
 5. App settings → Basic: privacy policy URL `https://igauto.aijaz.cloud/privacy`, deauthorize and data deletion callback URLs from igauto Settings.

@@ -79,12 +79,12 @@ function MetaTab() {
       >
         <div className="font-semibold mb-1">Instagram app credentials</div>
         <p className="text-xs text-muted mb-4">
-          In your Meta app dashboard open Instagram, then "API setup with Instagram login". Copy the Instagram app ID and Instagram app secret from there.
+          In your Meta app dashboard open Use cases, then "Manage messaging &amp; content on Instagram" (older apps: Instagram product), then "API setup with Instagram business login". Copy the Instagram app ID and Instagram app secret shown there.
         </p>
-        <Field label="Instagram app ID">
+        <Field label="Instagram app ID (from Instagram > API setup)" hint="Not the App ID at the top of the Meta dashboard or in App settings > Basic. Using that one gives Instagram's error &quot;Invalid platform app&quot;.">
           <input className="input font-mono" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="1234567890123456" required />
         </Field>
-        <Field label="Instagram app secret" hint={data.meta_app ? 'Saved and encrypted. Leave empty to keep it.' : 'Stored encrypted. It is never shown again.'}>
+        <Field label="Instagram app secret (from the same page)" hint={data.meta_app ? 'Saved and encrypted. Leave empty to keep it.' : 'Stored encrypted. It is never shown again.'}>
           <input className="input font-mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={data.meta_app ? '••••••••••••' : ''} required={!data.meta_app} />
         </Field>
         <button className="btn-primary" disabled={save.isPending}>Save</button>
@@ -108,8 +108,8 @@ function MetaTab() {
         <details className="text-sm">
           <summary className="cursor-pointer font-medium">Step-by-step Meta app setup</summary>
           <ol className="list-decimal pl-5 mt-2 space-y-1.5 text-muted">
-            <li>Go to developers.facebook.com, My Apps, Create app, choose "Other" then "Business", and add the Instagram product.</li>
-            <li>Open "API setup with Instagram login". Copy the Instagram app ID and secret into the form on the left.</li>
+            <li>Go to developers.facebook.com, My Apps, Create app. Pick the use case "Manage messaging &amp; content on Instagram" (older flow: app type Business, then add the Instagram product).</li>
+            <li>Open the use case, then "API setup with Instagram business login". Copy the Instagram app ID and Instagram app secret from that page (not the Facebook App ID) into the form on the left.</li>
             <li>Under "Set up Instagram business login", add the OAuth redirect URI shown above.</li>
             <li>Under "Configure webhooks", paste the callback URL and verify token, click Verify and save, then subscribe to the fields shown above.</li>
             <li>In App settings, add the privacy policy, deauthorize and data deletion URLs.</li>

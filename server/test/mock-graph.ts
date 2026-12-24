@@ -56,6 +56,10 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
 
     // ---- OAuth ----
     if (path === '/oauth/authorize') {
+      if (query.client_id === '999999999999999') {
+        res.writeHead(302, { Location: '/oauth/authorize/third_party/error/?message=Invalid%20Request%3A%20Request%20parameters%20are%20invalid%3A%20Invalid%20platform%20app' });
+        return res.end();
+      }
       const redirect = new URL(query.redirect_uri!);
       redirect.searchParams.set('code', 'mock-code-123');
       redirect.searchParams.set('state', query.state ?? '');

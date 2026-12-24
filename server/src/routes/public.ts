@@ -48,6 +48,41 @@ function parseSignedRequest(signed: string, secret: string): any | null {
   }
 }
 
+/** Instagram's own explanation for an error message it shows on its login page */
+export function friendlyOauthError(message: string): string {
+  const m = message.toLowerCase();
+  if (m.includes('invalid platform app')) {
+    return 'Instagram did not accept the app ID. In Settings > Meta app, use the Instagram app ID and Instagram app secret from your Meta app\'s "API setup with Instagram business login" page, not the Facebook App ID from App settings > Basic.';
+  }
+  if (m.includes('redirect_uri') || m.includes('redirect uri')) {
+    return 'Instagram did not accept the redirect URI. Copy the OAuth redirect URI from Settings > Meta app into your Meta app under "Set up Instagram business login", exactly as shown.';
+  }
+  if (m.includes('scope') || m.includes('permission')) {
+    return `Instagram refused the requested permissions (${message}). Check that the Instagram business login use case is added to your Meta app.`;
+  }
+  return `Instagram refused the login request: ${message}`;
+}
+
+/**
+ * Ask Instagram for the login page without following redirects. When the app ID or redirect URI is wrong,
+ * Instagram redirects to an error page; we show that error in igauto instead. Any other answer (or a network
+ * problem) lets the normal login go ahead.
+ */
+export async function precheckAuthorize(url: string): Promise<string | null> {
+  try {
+    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { 'user-agent': 'Mozilla/5.0 (igauto login check)' } });
+    const loc = r.headers.get('location') ?? '';
+    if (r.status >= 300 && r.status < 400 && loc.includes('/oauth/authorize/third_party/error')) {
+      const msg = new URL(loc, url).searchParams.get('message') ?? 'unknown error';
+      logger.warn({ msg }, 'instagram rejected the authorize request');
+      return friendlyOauthError(msg);
+    }
+  } catch {
+    // ignore: let the browser go to Instagram
+  }
+  return null;
+}
+
 export async function publicRoutes(app: FastifyInstance) {
   app.get('/healthz', async () => {
     await sql`SELECT 1`;
@@ -107,13 +142,19 @@ export async function publicRoutes(app: FastifyInstance) {
     if (!meta) return reply.redirect('/settings?error=' + encodeURIComponent('Add your Meta app ID and secret first'));
     const state = randomToken(24);
     await sql`INSERT INTO oauth_states (state, user_id) VALUES (${state}, ${user.id})`;
-    return reply.redirect(buildAuthorizeUrl(meta.appId, urls().oauthRedirectUrl, state));
+    const url = buildAuthorizeUrl(meta.appId, urls().oauthRedirectUrl, state);
+    const problem = await precheckAuthorize(url);
+    if (problem) return reply.redirect('/settings?error=' + encodeURIComponent(problem));
+    return reply.redirect(url);
   });
 
   app.get('/oauth/instagram/callback', async (req, reply) => {
     const q = req.query as any;
     const back = (params: Record<string, string>) => reply.redirect('/accounts?' + new URLSearchParams(params).toString());
-    if (q.error) return back({ error: String(q.error_description ?? q.error_reason ?? q.error) });
+    if (q.error) {
+      const reason = String(q.error_reason ?? q.error);
+      return back({ error: reason === 'user_denied' ? 'The Instagram login was cancelled.' : friendlyOauthError(String(q.error_description ?? reason)) });
+    }
     const state = String(q.state ?? '');
     const rows = await sql`DELETE FROM oauth_states WHERE state = ${state} AND created_at > now() - interval '30 minutes' RETURNING user_id`;
     if (!rows.length) return back({ error: 'Login link expired or invalid. Please try connecting again.' });
