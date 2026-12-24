@@ -30,7 +30,7 @@ export interface MockGraph {
 
 export async function startMockGraph(port = 0): Promise<MockGraph> {
   const calls: MockCall[] = [];
-  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'moneydatesclub', followers: {}, containerStatus: 'FINISHED', msgCounter: 0 };
+  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'demo_shop', followers: {}, containerStatus: 'FINISHED', msgCounter: 0 };
 
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url ?? '/', 'http://localhost');

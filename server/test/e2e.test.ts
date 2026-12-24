@@ -112,7 +112,7 @@ test('connect Instagram account through OAuth', async () => {
   const state = auth.searchParams.get('state');
   r = await app.inject({ method: 'GET', url: `/oauth/instagram/callback?code=mock-code-123&state=${state}`, headers: { cookie } });
   assert.equal(r.statusCode, 302);
-  assert.match(r.headers.location, /connected=moneydatesclub/);
+  assert.match(r.headers.location, /connected=demo_shop/);
   r = await api('GET', '/accounts');
   const accts = r.json();
   assert.equal(accts.length, 1);
@@ -376,10 +376,10 @@ test('MCP endpoint: auth, list tools, call tools', async () => {
   const names = r.json().result.tools.map((t: any) => t.name);
   for (const n of ['list_accounts', 'create_flow', 'create_automation', 'send_message', 'schedule_post', 'create_broadcast', 'get_flow_guide']) assert.ok(names.includes(n), n);
   r = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_accounts', arguments: {} } });
-  assert.match(r.json().result.content[0].text, /moneydatesclub/);
+  assert.match(r.json().result.content[0].text, /demo_shop/);
   r = await rpc({
     jsonrpc: '2.0', id: 4, method: 'tools/call',
-    params: { name: 'create_automation', arguments: { name: 'From agent', trigger_type: 'dm_keyword', account: '@moneydatesclub', config: { keywords: ['price'], message: { text: 'Prices start at $9' } } } },
+    params: { name: 'create_automation', arguments: { name: 'From agent', trigger_type: 'dm_keyword', account: '@demo_shop', config: { keywords: ['price'], message: { text: 'Prices start at $9' } } } },
   });
   assert.ok(!r.json().result.isError, r.body);
   r = await rpc({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'create_flow', arguments: { name: 'bad', graph: { nodes: [{ id: 'x', type: 'nope' }], edges: [] } } } });
