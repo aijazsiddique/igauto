@@ -241,7 +241,7 @@ function Orders() {
 function PaymentSetup() {
   const qc = useQueryClient();
   const toast = useToast();
-  const { isOwner, isClient } = useWorkspace();
+  const { me, isOwner, isClient } = useWorkspace();
   const { data, isLoading, error } = useQuery({ queryKey: ['payment-settings'], queryFn: () => api.get<any>('/settings/payments'), retry: false });
   const [stripe, setStripe] = useState('');
   const [lemon, setLemon] = useState('');
@@ -250,6 +250,7 @@ function PaymentSetup() {
     onSuccess: () => { setStripe(''); setLemon(''); qc.invalidateQueries({ queryKey: ['payment-settings'] }); toast.ok('Saved'); },
     onError: (e: Error) => toast.error(e.message),
   });
+  if (!me) return <Loading />;
   if (!isOwner && !isClient) return <div className="card p-4 text-sm">Only the owner can see the payment setup.</div>;
   if (isLoading) return <Loading />;
   if (error || !data) return <div className="card p-4 text-sm text-bad">{(error as Error)?.message}</div>;

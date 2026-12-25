@@ -23,14 +23,15 @@ const ALL_TABS = [
 export function SettingsPage() {
   const [params, setParams] = useSearchParams();
   const { me, isOwner, isClient } = useWorkspace();
-  const TABS = ALL_TABS.filter((t) => (!t.agency || !isClient) && (!t.owner || isOwner));
-  const wanted = params.get('tab') ?? (isClient ? 'ai' : 'meta');
-  const tab = TABS.some((t) => t.id === wanted) ? wanted : TABS[0]!.id;
   const toast = useToast();
   useEffect(() => {
     const e = params.get('error');
     if (e) toast.error(e);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!me) return <Loading />;
+  const TABS = ALL_TABS.filter((t) => (!t.agency || !isClient) && (!t.owner || isOwner));
+  const wanted = params.get('tab') ?? (isClient ? 'ai' : 'meta');
+  const tab = TABS.some((t) => t.id === wanted) ? wanted : TABS[0]!.id;
   return (
     <div>
       <PageHeader title="Settings" subtitle={me && (me.agency ? me.workspaces.length > 1 : true) ? `Workspace: ${me.workspace.name}. AI providers, API keys, webhooks, tags and payments belong to this workspace.` : undefined} />
