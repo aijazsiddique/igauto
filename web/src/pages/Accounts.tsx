@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AtSign, RefreshCw, Plus, Trash2, Webhook, KeyRound } from 'lucide-react';
-import { api, fmtDate } from '../lib/api';
+import { api, currentWorkspaceId, fmtDate } from '../lib/api';
+import { useWorkspace } from '../lib/workspace';
 import { useAccounts } from '../lib/account';
 import { Avatar, Badge, Empty, Loading, PageHeader, Toggle, useToast, statusTone } from '../components/ui';
 
@@ -16,7 +17,9 @@ export function AccountsPage() {
   useEffect(() => {
     const c = params.get('connected');
     const e = params.get('error');
+    const skipped = params.get('skipped');
     if (c) toast.ok(`Connected ${c.split(',').map((u) => '@' + u.trim().replace(/^@/, '')).join(', ')}`);
+    if (skipped) toast.error(`Not connected here because they belong to another workspace: ${skipped.split(',').map((u) => '@' + u).join(', ')}`);
     if (e) toast.error(e);
     if (c || e) {
       setParams({}, { replace: true });
@@ -40,6 +43,8 @@ export function AccountsPage() {
   });
 
   const configured = !!settings.data?.meta_app;
+  const { isClient } = useWorkspace();
+  const connectUrl = `/oauth/instagram/start?workspace=${encodeURIComponent(currentWorkspaceId())}`;
 
   return (
     <div>
@@ -48,17 +53,17 @@ export function AccountsPage() {
         subtitle="Connect Instagram professional (business or creator) accounts. Each one is connected with Meta's official login."
         actions={
           configured ? (
-            <a href="/oauth/instagram/start" className="btn-accent">
+            <a href={connectUrl} className="btn-accent">
               <Plus size={15} /> Connect account
             </a>
           ) : (
-            <Link to="/settings" className="btn-primary">Add Meta app first</Link>
+            isClient ? null : <Link to="/settings" className="btn-primary">Add Meta app first</Link>
           )
         }
       />
       {!configured && !settings.isLoading && (
         <div className="card p-4 mb-5 text-sm border-amber-200 bg-amber-50/50">
-          Add your Meta app's Instagram app ID and secret in <Link className="underline" to="/settings">Settings</Link> before connecting accounts.
+          {isClient ? 'The owner of this igauto has not set up the Meta app yet.' : <>Add your Meta app's Instagram app ID and secret in <Link className="underline" to="/settings">Settings</Link> before connecting accounts.</>}
         </div>
       )}
       {loading ? (
@@ -85,6 +90,7 @@ export function AccountsPage() {
                 </div>
               </div>
               {a.status_message && <p className="text-xs text-bad mt-3">{a.status_message}</p>}
+              <BrandNotes account={a} />
               <dl className="grid grid-cols-2 gap-y-1.5 text-xs mt-4">
                 <dt className="text-muted">Webhooks</dt>
                 <dd>{a.webhook_subscribed ? <Badge tone="green">subscribed</Badge> : <Badge tone="amber">not subscribed</Badge>}</dd>
@@ -108,7 +114,7 @@ export function AccountsPage() {
                     <KeyRound size={14} />
                   </button>
                   {a.status !== 'active' && (
-                    <a href="/oauth/instagram/start" className="btn-outline btn-sm">Reconnect</a>
+                    <a href={connectUrl} className="btn-outline btn-sm">Reconnect</a>
                   )}
                   <button
                     className="btn-ghost btn-sm text-bad"
@@ -124,5 +130,24 @@ export function AccountsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+function BrandNotes({ account }: { account: any }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [text, setText] = useState(account.brand_notes ?? '');
+  const save = useMutation({
+    mutationFn: () => api.patch(`/accounts/${account.id}`, { brand_notes: text }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['accounts'] }); toast.ok('Saved'); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  return (
+    <details className="mt-3">
+      <summary className="text-xs font-medium cursor-pointer">About this account (used for AI Reel scripts){account.brand_notes ? '' : ' · not filled in'}</summary>
+      <textarea className="input text-sm mt-2" rows={3} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)}
+        placeholder="Audience, style (faceless, talking head…), what you sell, words to use or avoid" />
+      <button className="btn-outline btn-sm mt-2" disabled={save.isPending || text === (account.brand_notes ?? '')} onClick={() => save.mutate()}>Save</button>
+    </details>
   );
 }

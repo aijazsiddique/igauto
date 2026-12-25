@@ -3,7 +3,9 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   LayoutDashboard, Users2, MessageCircle, Zap, GitBranch, Megaphone, CalendarClock, MessagesSquare, BarChart3, Settings, AtSign, LogOut, Menu, X, Binoculars,
+  Bot, Clapperboard, ShoppingBag, Gift, Building2,
 } from 'lucide-react';
+import { useWorkspace } from '../lib/workspace';
 import { api } from '../lib/api';
 import { useAccounts } from '../lib/account';
 import { Avatar } from './ui';
@@ -13,18 +15,23 @@ const NAV = [
   { to: '/inbox', label: 'Inbox', icon: MessageCircle },
   { to: '/automations', label: 'Automations', icon: Zap },
   { to: '/flows', label: 'Flows', icon: GitBranch },
+  { to: '/ai', label: 'AI assistant', icon: Bot },
+  { to: '/sales', label: 'Sales', icon: ShoppingBag },
+  { to: '/giveaways', label: 'Giveaways', icon: Gift },
   { to: '/contacts', label: 'Contacts', icon: Users2 },
   { to: '/broadcasts', label: 'Broadcasts', icon: Megaphone },
   { to: '/comments', label: 'Comments', icon: MessagesSquare },
   { to: '/posts', label: 'Publishing', icon: CalendarClock },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/competitors', label: 'Competitors', icon: Binoculars },
+  { to: '/scripts', label: 'Reel scripts', icon: Clapperboard },
   { to: '/accounts', label: 'Accounts', icon: AtSign },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
 export function Layout({ user, children }: { user: { email: string; name: string }; children: ReactNode }) {
   const { accounts, accountId, setAccountId } = useAccounts();
+  const { me, switchTo } = useWorkspace();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const loc = useLocation();
@@ -39,6 +46,25 @@ export function Layout({ user, children }: { user: { email: string; name: string
           <div className="text-[11px] text-white/45 leading-tight">Instagram automation</div>
         </div>
       </div>
+      {me && (me.agency ? me.workspaces.length > 1 : true) && (
+        <div className="px-3 mb-2">
+          <label className="text-[10px] uppercase tracking-wide text-white/40 flex items-center gap-1 mb-1" htmlFor="ws"><Building2 size={11} /> Workspace</label>
+          {me.agency ? (
+            <select
+              id="ws"
+              className="w-full rounded-lg bg-white/10 border border-white/10 text-white text-sm px-2.5 py-2 outline-none"
+              value={me.workspace.id}
+              onChange={(e) => switchTo(e.target.value)}
+            >
+              {me.workspaces.map((w) => (
+                <option key={w.id} value={w.id} className="text-ink">{w.name}{w.is_main ? ' (main)' : ''}</option>
+              ))}
+            </select>
+          ) : (
+            <div id="ws" className="rounded-lg bg-white/10 border border-white/10 text-white text-sm px-2.5 py-2 truncate">{me.workspace.name}</div>
+          )}
+        </div>
+      )}
       <div className="px-3 mb-3">
         <label className="sr-only" htmlFor="acct">Instagram account</label>
         <select

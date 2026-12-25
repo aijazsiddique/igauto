@@ -1,7 +1,8 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Binoculars, ExternalLink, Pause, Play, Plus, RefreshCw, Search, Trash2, Pencil, Image as ImageIcon, Eye, Heart, MessageCircle } from 'lucide-react';
+import { Binoculars, ExternalLink, Pause, Play, Plus, RefreshCw, Search, Trash2, Pencil, Image as ImageIcon, Eye, Heart, MessageCircle, Clapperboard } from 'lucide-react';
+import { WriteScriptModal } from '../components/WriteScript';
 import { api, fmtDate, qs, timeAgo } from '../lib/api';
 import { useAccounts } from '../lib/account';
 import { Avatar, Badge, Empty, Field, Loading, Modal, PageHeader, Tabs, TagInput, Toggle, statusTone, useToast } from '../components/ui';
@@ -186,10 +187,11 @@ function PostGrid({ nicheId, outliers }: { nicheId: string; outliers?: boolean }
 
 function PostCard({ p }: { p: any }) {
   const [imgErr, setImgErr] = useState(false);
+  const [write, setWrite] = useState(false);
   const img = p.thumbnail_url || (p.media_type !== 'VIDEO' ? p.media_url : null);
   return (
-    <a href={p.permalink ?? '#'} target="_blank" rel="noreferrer" className="card overflow-hidden flex flex-col hover:border-accent/50 transition">
-      <div className="relative aspect-[4/5] bg-line">
+    <div className="card overflow-hidden flex flex-col hover:border-accent/50 transition">
+      <a href={p.permalink ?? '#'} target="_blank" rel="noreferrer" className="relative aspect-[4/5] bg-line block" title="Open on Instagram">
         {img && !imgErr ? <img src={img} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImgErr(true)} className="absolute inset-0 w-full h-full object-cover" /> : (
           <div className="absolute inset-0 flex items-center justify-center text-muted text-xs"><ImageIcon size={18} /></div>
         )}
@@ -199,7 +201,7 @@ function PostCard({ p }: { p: any }) {
           </span>
         )}
         {p.product_type && <span className="absolute top-2 right-2 chip bg-black/60 text-white">{p.product_type === 'REELS' ? 'Reel' : p.media_type === 'CAROUSEL_ALBUM' ? 'Carousel' : p.media_type === 'VIDEO' ? 'Video' : 'Photo'}</span>}
-      </div>
+      </a>
       <div className="p-2.5 text-xs flex-1 flex flex-col gap-1">
         <div className="font-medium">@{p.username}</div>
         <div className="text-muted line-clamp-2">{p.caption || 'No caption'}</div>
@@ -209,8 +211,10 @@ function PostCard({ p }: { p: any }) {
           <span className="inline-flex items-center gap-0.5"><MessageCircle size={12} />{fmtNum(p.comments_count)}</span>
           <span>{p.posted_at ? timeAgo(p.posted_at) : ''}</span>
         </div>
+        <button className="btn-outline btn-sm mt-1.5 justify-center" onClick={() => setWrite(true)}><Clapperboard size={13} /> Write Reel script</button>
       </div>
-    </a>
+      {write && <WriteScriptModal open postIds={[p.id]} onClose={() => setWrite(false)} />}
+    </div>
   );
 }
 

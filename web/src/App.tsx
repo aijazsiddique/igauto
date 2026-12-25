@@ -19,6 +19,11 @@ import { CommentsPage } from './pages/Comments';
 import { AnalyticsPage } from './pages/Analytics';
 import { SettingsPage } from './pages/Settings';
 import { CompetitorsPage } from './pages/Competitors';
+import { AiAssistantPage } from './pages/AiAssistant';
+import { ScriptsPage } from './pages/Scripts';
+import { SalesPage } from './pages/Sales';
+import { GiveawaysPage } from './pages/Giveaways';
+import { WorkspaceProvider } from './lib/workspace';
 
 export function App() {
   const qc = useQueryClient();
@@ -49,6 +54,7 @@ export function App() {
     );
   }
   return (
+    <WorkspaceProvider>
     <AccountProvider>
       <Layout user={data.user}>
         <Routes>
@@ -65,6 +71,10 @@ export function App() {
           <Route path="/comments" element={<CommentsPage />} />
           <Route path="/analytics" element={<AnalyticsPage />} />
           <Route path="/competitors" element={<CompetitorsPage />} />
+          <Route path="/scripts" element={<ScriptsPage />} />
+          <Route path="/ai" element={<AiAssistantPage />} />
+          <Route path="/sales" element={<SalesPage />} />
+          <Route path="/giveaways" element={<GiveawaysPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
           <Route path="/setup" element={<Navigate to="/" replace />} />
@@ -72,5 +82,6 @@ export function App() {
         </Routes>
       </Layout>
     </AccountProvider>
+    </WorkspaceProvider>
   );
 }

@@ -4,20 +4,28 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, Send } from 'lucide-react';
 import { api, fmtDate, timeAgo } from '../lib/api';
 import { Badge, CopyField, Field, Loading, Modal, PageHeader, Tabs, Toggle, statusTone, useToast } from '../components/ui';
+import { useWorkspace } from '../lib/workspace';
+import { AiProvidersTab } from './settings/AiProviders';
+import { WorkspacesTab } from './settings/Workspaces';
 
-const TABS = [
-  { id: 'meta', label: 'Meta app' },
+const ALL_TABS = [
+  { id: 'meta', label: 'Meta app', agency: true },
+  { id: 'ai', label: 'AI providers' },
   { id: 'api', label: 'API & MCP' },
-  { id: 'competitors', label: 'Competitors & Apify' },
+  { id: 'competitors', label: 'Competitors & Apify', agency: true },
   { id: 'webhooks', label: 'Outgoing webhooks' },
   { id: 'data', label: 'Tags & fields' },
   { id: 'team', label: 'Team & password' },
-  { id: 'logs', label: 'Logs' },
+  { id: 'workspaces', label: 'Workspaces', owner: true },
+  { id: 'logs', label: 'Logs', agency: true },
 ];
 
 export function SettingsPage() {
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') ?? 'meta';
+  const { me, isOwner, isClient } = useWorkspace();
+  const TABS = ALL_TABS.filter((t) => (!t.agency || !isClient) && (!t.owner || isOwner));
+  const wanted = params.get('tab') ?? (isClient ? 'ai' : 'meta');
+  const tab = TABS.some((t) => t.id === wanted) ? wanted : TABS[0]!.id;
   const toast = useToast();
   useEffect(() => {
     const e = params.get('error');
@@ -25,7 +33,7 @@ export function SettingsPage() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div>
-      <PageHeader title="Settings" />
+      <PageHeader title="Settings" subtitle={me && (me.agency ? me.workspaces.length > 1 : true) ? `Workspace: ${me.workspace.name}. AI providers, API keys, webhooks, tags and payments belong to this workspace.` : undefined} />
       {params.get('welcome') && (
         <div className="card p-4 mb-5 bg-accent-soft border-accent/30 text-sm">
           Welcome! Start by adding your Meta app below, then connect your Instagram accounts.
@@ -33,6 +41,8 @@ export function SettingsPage() {
       )}
       <Tabs tabs={TABS} value={tab} onChange={(id) => setParams({ tab: id })} />
       {tab === 'meta' && <MetaTab />}
+      {tab === 'ai' && <AiProvidersTab />}
+      {tab === 'workspaces' && <WorkspacesTab />}
       {tab === 'api' && <ApiTab />}
       {tab === 'competitors' && <ApifyTab />}
       {tab === 'webhooks' && <WebhooksTab />}
@@ -191,7 +201,7 @@ function ApiTab() {
     <div className="grid lg:grid-cols-2 gap-5">
       <div className="card p-5 self-start">
         <div className="font-semibold mb-1">API keys</div>
-        <p className="text-xs text-muted mb-4">Keys give full access to the REST API and the MCP server. Keep them secret.</p>
+        <p className="text-xs text-muted mb-4">Keys give full access to the REST API and the MCP server, for this workspace only. Keep them secret.</p>
         <form className="flex gap-2 mb-4" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
           <input className="input" placeholder="Key name, e.g. Claude agent" value={name} onChange={(e) => setName(e.target.value)} />
           <button className="btn-primary"><Plus size={14} /> Create</button>
@@ -363,6 +373,7 @@ function DataTab() {
 function TeamTab() {
   const qc = useQueryClient();
   const toast = useToast();
+  const { isOwner } = useWorkspace();
   const users = useQuery({ queryKey: ['users'], queryFn: () => api.get<any[]>('/users') });
   const [pw, setPw] = useState({ current: '', next: '' });
   const [nu, setNu] = useState({ email: '', name: '', password: '' });
@@ -378,17 +389,18 @@ function TeamTab() {
             <li key={u.id} className="flex items-center gap-2 py-2 text-sm">
               <div className="flex-1"><div>{u.name || u.email}</div><div className="text-xs text-muted">{u.email} · since {fmtDate(u.created_at)}</div></div>
               <Badge tone={u.role === 'owner' ? 'accent' : 'gray'}>{u.role}</Badge>
-              {u.role !== 'owner' && <button className="btn-ghost btn-sm text-bad" onClick={() => confirm(`Remove ${u.email}?`) && del.mutate(u.id)} aria-label="Remove user"><Trash2 size={13} /></button>}
+              {isOwner && u.role !== 'owner' && <button className="btn-ghost btn-sm text-bad" onClick={() => confirm(`Remove ${u.email}?`) && del.mutate(u.id)} aria-label="Remove user"><Trash2 size={13} /></button>}
             </li>
           ))}
         </ul>
-        <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); add.mutate(); }}>
+        {isOwner && <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); add.mutate(); }}>
           <div className="text-xs font-medium text-muted">Add a team member (can use the inbox and automations, can't change the Meta app or API keys)</div>
           <input className="input" placeholder="Email" type="email" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} required />
           <input className="input" placeholder="Name" value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} />
           <input className="input" placeholder="Temporary password (10+ characters)" type="password" autoComplete="new-password" value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} required />
           <button className="btn-primary">Add member</button>
-        </form>
+          <div className="text-xs text-muted">Client logins are added under Settings › Workspaces.</div>
+        </form>}
       </div>
       <form className="card p-5 self-start" onSubmit={(e) => { e.preventDefault(); change.mutate(); }}>
         <div className="font-semibold mb-3">Change your password</div>

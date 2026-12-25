@@ -94,7 +94,8 @@ export async function apiRoutes(app: FastifyInstance) {
       return reply.code(403).send({ error: 'Missing X-Requested-With header' });
     }
     req.principal = p;
-    req.ctx = await contextFor(p, String(req.headers['x-workspace'] ?? '') || null);
+    // The app sends the picked workspace as a header; plain links (downloads) carry it as ?workspace=
+    req.ctx = await contextFor(p, String(req.headers['x-workspace'] ?? (req.query as any)?.workspace ?? '') || null);
   });
 
   // Every handler runs inside its request's workspace

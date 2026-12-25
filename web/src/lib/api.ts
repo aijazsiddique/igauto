@@ -6,6 +6,8 @@ export class ApiError extends Error {
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { 'X-Requested-With': 'igauto' };
+  const ws = currentWorkspaceId();
+  if (ws) headers['X-Workspace'] = ws;
   let payload: BodyInit | undefined;
   if (body instanceof FormData) payload = body;
   else if (body !== undefined) {
@@ -32,6 +34,22 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 }
 
 const v1 = (p: string) => `/api/v1${p}`;
+
+/** Workspace picked in the app (agency users). Client logins ignore it on the server. */
+export function currentWorkspaceId(): string {
+  try {
+    return localStorage.getItem('igauto.workspace') ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setCurrentWorkspaceId(id: string) {
+  try {
+    if (id) localStorage.setItem('igauto.workspace', id);
+    else localStorage.removeItem('igauto.workspace');
+  } catch {}
+}
 
 export const api = {
   get: <T = any>(p: string) => request<T>('GET', v1(p)),

@@ -16,6 +16,7 @@ export interface Account {
   automation_enabled: boolean;
   token_expires_at: string | null;
   api_host?: 'instagram' | 'facebook';
+  brand_notes?: string;
   scopes: string[];
   last_synced_at: string | null;
   created_at: string;

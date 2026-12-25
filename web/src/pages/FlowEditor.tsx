@@ -6,12 +6,12 @@ import {
   type Node, type Edge, type NodeProps, type Connection,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { ArrowLeft, Save, MessageSquare, GitFork, Zap, Timer, TextCursorInput, Shuffle, CornerDownRight, Webhook, Flag, Trash2, Plus, Play, BarChart3 } from 'lucide-react';
+import { ArrowLeft, Save, MessageSquare, GitFork, Zap, Timer, TextCursorInput, Shuffle, CornerDownRight, Webhook, Flag, Trash2, Plus, Play, BarChart3, ShoppingCart } from 'lucide-react';
 import { api, uid } from '../lib/api';
 import { Loading, Spinner, useToast, TagInput } from '../components/ui';
 import { MessageEditor, cleanMessage } from '../components/MessageEditor';
 
-type NType = 'start' | 'message' | 'condition' | 'action' | 'delay' | 'input' | 'randomizer' | 'goto' | 'webhook' | 'end';
+type NType = 'start' | 'message' | 'condition' | 'action' | 'delay' | 'input' | 'randomizer' | 'goto' | 'webhook' | 'checkout' | 'end';
 
 const META: Record<NType, { label: string; color: string; icon: any }> = {
   start: { label: 'Start', color: '#138a52', icon: Play },
@@ -23,6 +23,7 @@ const META: Record<NType, { label: string; color: string; icon: any }> = {
   randomizer: { label: 'Randomizer', color: '#2c7a7b', icon: Shuffle },
   goto: { label: 'Go to flow', color: '#4a5568', icon: CornerDownRight },
   webhook: { label: 'Webhook / AI', color: '#805ad5', icon: Webhook },
+  checkout: { label: 'Checkout link', color: '#0f766e', icon: ShoppingCart },
   end: { label: 'End', color: '#6b6a72', icon: Flag },
 };
 
@@ -36,6 +37,7 @@ const DEFAULT_DATA: Record<NType, () => any> = {
   randomizer: () => ({ branches: [{ id: 'a', weight: 50 }, { id: 'b', weight: 50 }] }),
   goto: () => ({ flow_id: '' }),
   webhook: () => ({ url: '', method: 'POST' }),
+  checkout: () => ({ product_id: '', text: '', button_title: 'Buy now' }),
   end: () => ({}),
 };
 
@@ -69,6 +71,7 @@ function summary(type: NType, d: any, flows: any[]): string {
     case 'input': return `${d.text} → {{field.${d.field_key}}}`;
     case 'goto': return flows.find((f) => f.id === d.flow_id)?.name ?? '⚠ Choose a flow (ends here until set)';
     case 'webhook': return d.url || '⚠ Add a URL (follows the Error path until set)';
+    case 'checkout': return d.product_id ? `💳 ${d.text || 'Personal checkout link'} [${d.button_title || 'Buy now'}]` : '⚠ Choose a product (skipped until set)';
     case 'start': return 'Flow starts here';
     default: return '';
   }
@@ -253,7 +256,7 @@ function Editor() {
         <input className="font-semibold text-base bg-transparent outline-none border-b border-transparent focus:border-line px-1 min-w-0 w-64" value={name} onChange={(e) => { setName(e.target.value); setDirty(true); }} aria-label="Flow name" />
         {dirty && <span className="text-xs text-warn">Unsaved changes</span>}
         <div className="ml-auto flex items-center gap-1 flex-wrap">
-          {(['message', 'input', 'condition', 'action', 'delay', 'randomizer', 'webhook', 'goto', 'end'] as NType[]).map((t) => {
+          {(['message', 'input', 'condition', 'action', 'delay', 'randomizer', 'checkout', 'webhook', 'goto', 'end'] as NType[]).map((t) => {
             const M = META[t];
             return (
               <button key={t} className="btn-ghost btn-sm" onClick={() => addNode(t)} title={`Add ${M.label}`}>
@@ -453,6 +456,8 @@ function NodeForm({ type, data, onChange, flows }: { type: NType; data: any; onC
           <p className="text-[11px] text-muted">Use it for A/B tests of messages.</p>
         </div>
       );
+    case 'checkout':
+      return <CheckoutForm data={data} set={set} />;
     case 'goto':
       return (
         <select className="input" value={data.flow_id} onChange={(e) => set({ flow_id: e.target.value })}>
@@ -490,4 +495,29 @@ function NodeForm({ type, data, onChange, flows }: { type: NType; data: any; onC
         </div>
       );
   }
+}
+
+function CheckoutForm({ data, set }: { data: any; set: (p: any) => void }) {
+  const { data: products } = useQuery({ queryKey: ['products'], queryFn: () => api.get<any[]>('/products') });
+  return (
+    <div className="space-y-3">
+      <div>
+        <span className="label">Product</span>
+        <select className="input" value={data.product_id ?? ''} onChange={(e) => set({ product_id: e.target.value })}>
+          <option value="">Choose a product…</option>
+          {(products ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}{p.price_text ? ` (${p.price_text})` : ''}{p.active ? '' : ' – off'}</option>)}
+        </select>
+        {products && !products.length && <p className="text-[11px] text-muted mt-1">Add a product on the <Link className="underline" to="/sales">Sales</Link> page first.</p>}
+      </div>
+      <div>
+        <span className="label">Message (optional)</span>
+        <textarea className="input" rows={3} maxLength={1000} placeholder="Here's your link for {{product_name}} ({{price}}) 👇" value={data.text ?? ''} onChange={(e) => set({ text: e.target.value })} />
+      </div>
+      <div>
+        <span className="label">Button text</span>
+        <input className="input" maxLength={20} value={data.button_title ?? ''} onChange={(e) => set({ button_title: e.target.value })} />
+      </div>
+      <p className="text-[11px] text-muted">Each person gets their own link, so igauto knows who paid. Put an "Ask a question" step that saves <code>email</code> before this step to prefill the checkout. When the payment comes in, the buyer is tagged and gets the download message from the product.</p>
+    </div>
+  );
 }
