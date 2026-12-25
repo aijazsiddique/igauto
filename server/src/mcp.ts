@@ -365,7 +365,7 @@ export function buildMcpServer(): McpServer {
 
   // ---- Sales in DMs ----
   t('list_products', { description: 'Digital products sold in DMs, with checkout link, download link, buyer tag, paid orders and revenue.', inputSchema: {} }, wrap(() => sales.listProducts()));
-  t('create_product', { description: 'Add a product to sell in DMs. checkout_url is your Stripe Payment Link, Lemon Squeezy, Gumroad or other checkout page; delivery_url is the download link sent after payment. Then use a flow "checkout" step (see get_flow_guide) or create_sales_automation.', inputSchema: {
+  t('create_product', { description: 'Add a product to sell in DMs. checkout_url is your Stripe Payment Link, Lemon Squeezy, Gumroad, Whop, Polar or other checkout page; delivery_url is the download link sent after payment. Then use a flow "checkout" step (see get_flow_guide) or create_sales_automation.', inputSchema: {
       name: z.string(), price_text: z.string().optional().describe('Shown in the message, e.g. "$9"'), checkout_url: z.string().url(), delivery_url: z.string().url().optional(),
       delivery_message: z.string().optional(), buyer_tag: z.string().optional(), description: z.string().optional() } },
     wrap((a: any) => sales.createProduct(a)));

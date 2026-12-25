@@ -50,3 +50,4 @@ Dev: `npm run dev:server` + `npm run dev:web`.
 - Tests: 49/49 (`npm test`), incl. server/test/features.test.ts with a fake AI server (server/test/mock-ai.ts).
 - Real Chromium pass on a local copy (fake Instagram + fake AI): every new screen and the 18 old ones, phone layout, client login isolation. One bug found and fixed (client Settings rendered before account info loaded).
 - Needs for a live test: Aijaz's AI key(s), a Stripe test-mode payment link + webhook secret, tester Instagram accounts.
+- Dec 25 afternoon: Aijaz asked for Whop and Polar payment setup. Added (migration 006, Standard Webhooks verifier checked against the spec's test vector). 50/50 tests.

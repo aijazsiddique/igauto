@@ -16,7 +16,7 @@ const TABS = [
 export function SalesPage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab') ?? 'products';
-  const { data: sum } = useQuery({ queryKey: ['sales-summary'], queryFn: () => api.get<any>('/orders/summary?days=30') });
+  const { data: sum } = useQuery({ queryKey: ['sales-summary'], queryFn: () => api.get<any>('/orders/summary?days=30'), refetchInterval: 30_000 });
   return (
     <div>
       <PageHeader
@@ -60,7 +60,7 @@ function Products() {
     <div>
       <div className="flex justify-end mb-3"><button className="btn-accent" onClick={() => setEdit({})}><Plus size={15} /> Add product</button></div>
       {!data?.length ? (
-        <Empty icon={<ShoppingBag size={18} />} title="No products yet">Add a product with its checkout link (Stripe Payment Link, Lemon Squeezy, Gumroad or any checkout page) and the download link buyers get.</Empty>
+        <Empty icon={<ShoppingBag size={18} />} title="No products yet">Add a product with its checkout link (Stripe Payment Link, Lemon Squeezy, Gumroad, Whop, Polar or any checkout page) and the download link buyers get.</Empty>
       ) : (
         <div className="grid md:grid-cols-2 gap-4">
           {data.map((p) => (
@@ -115,7 +115,7 @@ function ProductEditor({ product, onClose }: { product: any; onClose: () => void
         <Field label="Name"><input className="input" maxLength={120} value={f.name} onChange={(e) => set({ name: e.target.value })} /></Field>
         <Field label="Price shown"><input className="input" maxLength={40} placeholder="$9" value={f.price_text} onChange={(e) => set({ price_text: e.target.value })} /></Field>
       </div>
-      <Field label="Checkout link" hint="Your Stripe Payment Link, Lemon Squeezy checkout, Gumroad product page or any https checkout page. igauto adds a personal reference to it for each person.">
+      <Field label="Checkout link" hint="Your Stripe Payment Link, Lemon Squeezy checkout, Gumroad product page, Whop or Polar checkout link, or any https checkout page. igauto adds a personal reference to it for each person.">
         <input className="input font-mono text-xs" placeholder="https://buy.stripe.com/…" value={f.checkout_url} onChange={(e) => set({ checkout_url: e.target.value })} />
       </Field>
       <Field label="Download link sent after payment">
@@ -245,9 +245,11 @@ function PaymentSetup() {
   const { data, isLoading, error } = useQuery({ queryKey: ['payment-settings'], queryFn: () => api.get<any>('/settings/payments'), retry: false });
   const [stripe, setStripe] = useState('');
   const [lemon, setLemon] = useState('');
+  const [whop, setWhop] = useState('');
+  const [polar, setPolar] = useState('');
   const save = useMutation({
     mutationFn: (b: any) => api.put('/settings/payments', b),
-    onSuccess: () => { setStripe(''); setLemon(''); qc.invalidateQueries({ queryKey: ['payment-settings'] }); toast.ok('Saved'); },
+    onSuccess: () => { setStripe(''); setLemon(''); setWhop(''); setPolar(''); qc.invalidateQueries({ queryKey: ['payment-settings'] }); toast.ok('Saved'); },
     onError: (e: Error) => toast.error(e.message),
   });
   if (!me) return <Loading />;
@@ -281,6 +283,40 @@ function PaymentSetup() {
           <button className="btn-accent" disabled={!lemon.trim() || save.isPending} onClick={() => save.mutate({ lemonsqueezy_secret: lemon.trim() })}>Save</button>
           {data.has_lemonsqueezy_secret && <button className="btn-ghost text-bad" onClick={() => save.mutate({ lemonsqueezy_secret: null })}>Remove</button>}
         </div>
+      </div>
+      <div className="card p-5">
+        <h3 className="font-semibold mb-1">Whop</h3>
+        <ol className="text-sm text-muted list-decimal pl-5 mb-3 space-y-0.5">
+          <li>In Whop, open your business’s developer settings › Webhooks and create a webhook with this URL:</li>
+        </ol>
+        <CopyField value={data.urls.whop} />
+        <ol start={2} className="text-sm text-muted list-decimal pl-5 my-3 space-y-0.5">
+          <li>Events: <code>payment.succeeded</code> (and refund events if you want refunds marked).</li>
+          <li>Copy the webhook secret (usually starts with ws_) here:</li>
+        </ol>
+        <div className="flex gap-2">
+          <input className="input font-mono text-xs" type="password" placeholder={data.has_whop_secret ? 'Saved. Paste a new one to replace it' : 'ws_…'} value={whop} onChange={(e) => setWhop(e.target.value)} />
+          <button className="btn-accent" disabled={!whop.trim() || save.isPending} onClick={() => save.mutate({ whop_secret: whop.trim() })}>Save</button>
+          {data.has_whop_secret && <button className="btn-ghost text-bad" onClick={() => confirm('Remove the Whop secret? Whop payments will no longer be accepted.') && save.mutate({ whop_secret: null })}>Remove</button>}
+        </div>
+        <p className="text-xs text-muted mt-2">Whop checkout links can't carry igauto's reference, so igauto matches the payment by email. Keep "Ask for their email first" on in the sales automation, and the buyer should pay with that same email.</p>
+      </div>
+      <div className="card p-5">
+        <h3 className="font-semibold mb-1">Polar</h3>
+        <ol className="text-sm text-muted list-decimal pl-5 mb-3 space-y-0.5">
+          <li>Polar › Settings › Webhooks › Add endpoint, with this URL (format: Raw):</li>
+        </ol>
+        <CopyField value={data.urls.polar} />
+        <ol start={2} className="text-sm text-muted list-decimal pl-5 my-3 space-y-0.5">
+          <li>Events: <code>order.paid</code> and <code>order.refunded</code>.</li>
+          <li>Copy the endpoint's secret here:</li>
+        </ol>
+        <div className="flex gap-2">
+          <input className="input font-mono text-xs" type="password" placeholder={data.has_polar_secret ? 'Saved. Paste a new one to replace it' : 'whsec_… or polar_whs_…'} value={polar} onChange={(e) => setPolar(e.target.value)} />
+          <button className="btn-accent" disabled={!polar.trim() || save.isPending} onClick={() => save.mutate({ polar_secret: polar.trim() })}>Save</button>
+          {data.has_polar_secret && <button className="btn-ghost text-bad" onClick={() => confirm('Remove the Polar secret? Polar payments will no longer be accepted.') && save.mutate({ polar_secret: null })}>Remove</button>}
+        </div>
+        <p className="text-xs text-muted mt-2">Use a Polar checkout link as the product's checkout link. igauto adds the buyer's reference and email to it.</p>
       </div>
       <div className="card p-5">
         <h3 className="font-semibold mb-1">Gumroad</h3>

@@ -17,7 +17,7 @@ import { createAutomation } from './automations.js';
 /**
  * Selling digital products (PDFs, templates...) in DMs: a flow step sends a personal checkout link,
  * the payment provider tells igauto when it is paid (webhook), then the buyer is tagged and gets the download.
- * Supported: Stripe Payment Links / Checkout, Lemon Squeezy, Gumroad, and any other provider through a signed generic webhook (n8n, Zapier, Make).
+ * Supported: Stripe Payment Links / Checkout, Lemon Squeezy, Gumroad, Whop, Polar, and any other provider through a signed generic webhook (n8n, Zapier, Make).
  */
 
 export interface ProductRow {
@@ -134,6 +134,12 @@ export function personalLink(checkoutUrl: string, ref: string, email?: string | 
   } else if (host.endsWith('lemonsqueezy.com')) {
     u.searchParams.set('checkout[custom][igauto_ref]', ref);
     if (email) u.searchParams.set('checkout[email]', email);
+  } else if (host === 'polar.sh' || host.endsWith('.polar.sh')) {
+    // Polar checkout links copy reference_id into the order's metadata
+    u.searchParams.set('reference_id', ref);
+    if (email) u.searchParams.set('customer_email', email);
+  } else if (host === 'whop.com' || host.endsWith('.whop.com')) {
+    // Whop checkout links take no reference: the payment is matched by the email the buyer uses
   } else if (host.endsWith('gumroad.com') || host === 'gum.co') {
     u.searchParams.set('igauto_ref', ref);
     if (email) u.searchParams.set('email', email);
@@ -350,15 +356,19 @@ export interface PaymentSettingsRow {
   stripe_secret_enc: string | null;
   lemonsqueezy_secret_enc: string | null;
   generic_secret_enc: string | null;
+  whop_secret_enc: string | null;
+  polar_secret_enc: string | null;
 }
 
+const paymentCols = () => sql`id, payment_token, stripe_secret_enc, lemonsqueezy_secret_enc, generic_secret_enc, whop_secret_enc, polar_secret_enc`;
+
 async function ensurePaymentSecrets(workspaceId: string): Promise<PaymentSettingsRow> {
-  const [w] = await sql<PaymentSettingsRow[]>`SELECT id, payment_token, stripe_secret_enc, lemonsqueezy_secret_enc, generic_secret_enc FROM workspaces WHERE id = ${workspaceId}`;
+  const [w] = await sql<PaymentSettingsRow[]>`SELECT ${paymentCols()} FROM workspaces WHERE id = ${workspaceId}`;
   if (!w) throw new HttpError(404, 'Workspace not found');
   if (w.payment_token && w.generic_secret_enc) return w;
   const [u] = await sql<PaymentSettingsRow[]>`
     UPDATE workspaces SET payment_token = coalesce(payment_token, ${randomToken(18)}), generic_secret_enc = coalesce(generic_secret_enc, ${encrypt(randomToken(24))})
-    WHERE id = ${workspaceId} RETURNING id, payment_token, stripe_secret_enc, lemonsqueezy_secret_enc, generic_secret_enc`;
+    WHERE id = ${workspaceId} RETURNING ${paymentCols()}`;
   return u!;
 }
 
@@ -366,14 +376,25 @@ export async function paymentSettings() {
   const w = await ensurePaymentSecrets(requireWs());
   const base = `${config.publicUrl}/webhooks/payments/${w.payment_token}`;
   return {
-    urls: { stripe: `${base}/stripe`, lemonsqueezy: `${base}/lemonsqueezy`, gumroad: `${base}/gumroad`, generic: `${base}/generic` },
+    urls: {
+      stripe: `${base}/stripe`, lemonsqueezy: `${base}/lemonsqueezy`, gumroad: `${base}/gumroad`,
+      whop: `${base}/whop`, polar: `${base}/polar`, generic: `${base}/generic`,
+    },
     has_stripe_secret: !!w.stripe_secret_enc,
     has_lemonsqueezy_secret: !!w.lemonsqueezy_secret_enc,
+    has_whop_secret: !!w.whop_secret_enc,
+    has_polar_secret: !!w.polar_secret_enc,
     generic_secret: decrypt(w.generic_secret_enc!),
   };
 }
 
-export async function savePaymentSettings(raw: { stripe_secret?: string | null; lemonsqueezy_secret?: string | null; rotate_url?: boolean }) {
+export async function savePaymentSettings(raw: {
+  stripe_secret?: string | null;
+  lemonsqueezy_secret?: string | null;
+  whop_secret?: string | null;
+  polar_secret?: string | null;
+  rotate_url?: boolean;
+}) {
   const ws = requireWs();
   await ensurePaymentSecrets(ws);
   if (raw.stripe_secret !== undefined) {
@@ -385,6 +406,16 @@ export async function savePaymentSettings(raw: { stripe_secret?: string | null; 
     const v = raw.lemonsqueezy_secret ? String(raw.lemonsqueezy_secret).trim() : null;
     if (v && (v.length < 6 || v.length > 200)) throw new HttpError(400, 'The Lemon Squeezy signing secret should be 6 to 200 characters');
     await sql`UPDATE workspaces SET lemonsqueezy_secret_enc = ${v ? encrypt(v) : null} WHERE id = ${ws}`;
+  }
+  if (raw.whop_secret !== undefined) {
+    const v = raw.whop_secret ? String(raw.whop_secret).trim() : null;
+    if (v && !/^[A-Za-z0-9+/=_-]{8,300}$/.test(v)) throw new HttpError(400, 'Paste the Whop webhook secret as shown in Whop (it usually starts with ws_)');
+    await sql`UPDATE workspaces SET whop_secret_enc = ${v ? encrypt(v) : null} WHERE id = ${ws}`;
+  }
+  if (raw.polar_secret !== undefined) {
+    const v = raw.polar_secret ? String(raw.polar_secret).trim() : null;
+    if (v && !/^[A-Za-z0-9+/=_-]{8,300}$/.test(v)) throw new HttpError(400, 'Paste the Polar webhook secret as shown in Polar (it starts with whsec_ or polar_whs_)');
+    await sql`UPDATE workspaces SET polar_secret_enc = ${v ? encrypt(v) : null} WHERE id = ${ws}`;
   }
   if (raw.rotate_url) await sql`UPDATE workspaces SET payment_token = ${randomToken(18)}, generic_secret_enc = ${encrypt(randomToken(24))} WHERE id = ${ws}`;
   return paymentSettings();
@@ -412,6 +443,43 @@ export function verifyStripeSignature(header: string, raw: Buffer, secret: strin
   if (!t || !v1.length || Math.abs(now / 1000 - t) > toleranceSec) return false;
   const expected = crypto.createHmac('sha256', secret).update(`${t}.`).update(raw).digest('hex');
   return v1.some((s) => safeEqual(s, expected));
+}
+
+/**
+ * Standard Webhooks (used by Whop and Polar): HMAC-SHA256 over "id.timestamp.body", base64,
+ * header "webhook-signature: v1,<sig> [v1,<sig2>]". The key is the base64 part after "whsec_" by the spec;
+ * Whop and older Polar secrets use the secret string's own bytes, so each form is tried.
+ */
+export function verifyStandardWebhook(headers: Record<string, any>, raw: Buffer, secret: string, toleranceSec = 300, now = Date.now()): boolean {
+  const id = String(headers['webhook-id'] ?? '');
+  const ts = String(headers['webhook-timestamp'] ?? '');
+  const header = String(headers['webhook-signature'] ?? '');
+  if (!id || !/^\d{1,12}$/.test(ts) || !header || !secret) return false;
+  if (Math.abs(now / 1000 - Number(ts)) > toleranceSec) return false;
+  const keys: Buffer[] = [Buffer.from(secret, 'utf8')];
+  const m = /^(whsec_|ws_|polar_whs_)(.+)$/.exec(secret);
+  if (m) {
+    const rest = m[2]!;
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(rest)) {
+      const dec = Buffer.from(rest, 'base64');
+      if (dec.length >= 16) keys.push(dec);
+    }
+    keys.push(Buffer.from(rest, 'utf8'));
+  }
+  const sigs = header.split(' ').map((p) => p.split(',')).filter((p) => p[0] === 'v1' && p[1]).map((p) => p[1]!);
+  if (!sigs.length) return false;
+  for (const key of keys) {
+    const expected = crypto.createHmac('sha256', key).update(`${id}.${ts}.`).update(raw).digest('base64');
+    if (sigs.some((s2) => safeEqual(s2, expected))) return true;
+  }
+  return false;
+}
+
+function majorAmount(v: unknown): number | null {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'object') return majorAmount((v as any).amount);
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
 function hmacHex(secret: string, raw: Buffer) {
@@ -471,6 +539,52 @@ export function parsePaymentWebhook(provider: string, w: PaymentSettingsRow, hea
         providerOrderId: String(b.sale_id), raw: { sale_id: b.sale_id, product_id: b.product_id ?? null, test: b.test ?? null },
       };
     }
+    case 'whop': {
+      if (!w.whop_secret_enc) throw new HttpError(400, 'Add the Whop webhook secret in igauto (Sales > Payment setup) first');
+      if (!verifyStandardWebhook(headers, raw, decrypt(w.whop_secret_enc))) throw new PaymentAuthError();
+      const type = String(body?.type ?? body?.action ?? '');
+      const d = body?.data ?? {};
+      if (type === 'payment.succeeded') {
+        const reason = String(d.billing_reason ?? '');
+        if (/cycle|renew/i.test(reason)) return { kind: 'ignore', raw: { type, billing_reason: reason } };
+        const currency = d.currency ?? d.total?.currency ?? null;
+        return {
+          kind: 'paid', ref: d.metadata?.igauto_ref ?? null,
+          email: d.customer_email ?? d.user?.email ?? d.member?.email ?? d.email ?? null,
+          amount: majorAmount(d.total ?? d.final_amount ?? d.usd_total ?? d.subtotal), currency,
+          providerOrderId: d.id ? String(d.id) : null,
+          raw: { id: d.id ?? null, product_id: d.product_id ?? d.product?.id ?? null, plan_id: d.variant_id ?? d.plan?.id ?? null },
+        };
+      }
+      if (type === 'payment.refunded' || type === 'refund.created' || type === 'refund.updated') {
+        if (d.status && !['succeeded', 'refunded', 'paid'].includes(String(d.status))) return { kind: 'ignore', raw: { type, status: d.status } };
+        const paymentId = type === 'payment.refunded' ? d.id : (d.payment_id ?? d.payment?.id);
+        return { kind: 'refunded', providerOrderId: paymentId ? String(paymentId) : null, raw: { type } };
+      }
+      return { kind: 'ignore', raw: { type } };
+    }
+    case 'polar': {
+      if (!w.polar_secret_enc) throw new HttpError(400, 'Add the Polar webhook secret in igauto (Sales > Payment setup) first');
+      if (!verifyStandardWebhook(headers, raw, decrypt(w.polar_secret_enc))) throw new PaymentAuthError();
+      const type = String(body?.type ?? '');
+      const d = body?.data ?? {};
+      if (type === 'order.paid') {
+        const reason = String(d.billing_reason ?? 'purchase');
+        if (!['purchase', 'subscription_create'].includes(reason)) return { kind: 'ignore', raw: { type, billing_reason: reason } };
+        return {
+          kind: 'paid', ref: d.metadata?.reference_id ?? d.metadata?.igauto_ref ?? null,
+          email: d.customer?.email ?? d.customer_email ?? null,
+          amount: minorToMajor(d.total_amount ?? d.amount, d.currency), currency: d.currency ?? null,
+          providerOrderId: d.id ? String(d.id) : null,
+          raw: { id: d.id ?? null, checkout_id: d.checkout_id ?? null, product_id: d.product_id ?? null },
+        };
+      }
+      if (type === 'order.refunded') {
+        if (d.status && d.status !== 'refunded') return { kind: 'ignore', raw: { type, status: d.status } };
+        return { kind: 'refunded', providerOrderId: d.id ? String(d.id) : null, raw: { type } };
+      }
+      return { kind: 'ignore', raw: { type } };
+    }
     case 'generic': {
       const secret = decrypt(w.generic_secret_enc!);
       const sig = String(headers['x-igauto-signature'] ?? '').replace(/^sha256=/, '');
@@ -490,7 +604,7 @@ export function parsePaymentWebhook(provider: string, w: PaymentSettingsRow, hea
 
 export async function handlePaymentWebhook(token: string, provider: string, headers: Record<string, any>, raw: Buffer, body: any) {
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) throw new HttpError(404, 'Not found');
-  const [w] = await sql<PaymentSettingsRow[]>`SELECT id, payment_token, stripe_secret_enc, lemonsqueezy_secret_enc, generic_secret_enc FROM workspaces WHERE payment_token = ${token}`;
+  const [w] = await sql<PaymentSettingsRow[]>`SELECT ${paymentCols()} FROM workspaces WHERE payment_token = ${token}`;
   if (!w || !safeEqual(w.payment_token!, token)) throw new HttpError(404, 'Not found');
   const ev = parsePaymentWebhook(provider, w, headers, raw, body);
   const result = await applyPayment(w.id, provider, ev);

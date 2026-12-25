@@ -578,7 +578,7 @@ export async function apiRoutes(app: FastifyInstance) {
   app.get('/settings/payments', { preHandler: ownerOrClient }, async () => sales.paymentSettings());
   app.put('/settings/payments', { preHandler: ownerOrClient }, async (req) => {
     const b = body(req);
-    return sales.savePaymentSettings({ stripe_secret: b.stripe_secret, lemonsqueezy_secret: b.lemonsqueezy_secret, rotate_url: b.rotate_url === true });
+    return sales.savePaymentSettings({ stripe_secret: b.stripe_secret, lemonsqueezy_secret: b.lemonsqueezy_secret, whop_secret: b.whop_secret, polar_secret: b.polar_secret, rotate_url: b.rotate_url === true });
   });
 
   // ---------------- Giveaways ----------------

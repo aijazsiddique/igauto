@@ -638,6 +638,88 @@ test('Sales: Lemon Squeezy, Gumroad and the signed generic webhook; email matchi
   assert.match(personalLink('https://aijaz.gumroad.com/l/planner', 'igx'), /igauto_ref=igx/);
 });
 
+function stdSig(body: string, key: Buffer, id = 'msg_' + crypto.randomBytes(6).toString('hex'), ts = Math.floor(Date.now() / 1000)) {
+  const sig = crypto.createHmac('sha256', key).update(`${id}.${ts}.${body}`).digest('base64');
+  return { 'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': String(ts), 'webhook-signature': `v1,${sig}` };
+}
+
+test('Sales: Whop and Polar webhooks (Standard Webhooks signatures)', async () => {
+  const { verifyStandardWebhook, personalLink } = await import('../src/services/sales.js');
+  // Published Standard Webhooks test vector
+  assert.equal(verifyStandardWebhook({ 'webhook-id': 'msg_p5jXN8AQM9LWM0D4loKWxJek', 'webhook-timestamp': '1614265330', 'webhook-signature': 'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=' },
+    Buffer.from('{"test": 2432232314}'), 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', 300, 1614265330 * 1000), true);
+  assert.equal(verifyStandardWebhook({ 'webhook-id': 'msg_p5jXN8AQM9LWM0D4loKWxJek', 'webhook-timestamp': '1614265330', 'webhook-signature': 'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=' },
+    Buffer.from('{"test": 2432232314}'), 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', 300, (1614265330 + 3600) * 1000), false, 'old timestamp');
+
+  const settings = (await api('GET', '/settings/payments')).json();
+  assert.match(settings.urls.whop, /\/whop$/);
+  assert.match(settings.urls.polar, /\/polar$/);
+  const [c] = await sql`SELECT id FROM contacts WHERE igsid = '800'`;
+
+  // Whop: no secret yet
+  const whopBody = JSON.stringify({ id: 'evt_1', type: 'payment.succeeded', data: { id: 'pay_1', status: 'paid', currency: 'usd', total: { amount: '29.99', currency: 'usd' }, customer_email: 'buyer@example.com', billing_reason: 'one_time' } });
+  let r = await app.inject({ method: 'POST', url: new URL(settings.urls.whop).pathname, payload: whopBody, headers: stdSig(whopBody, Buffer.from('ws_abc')) });
+  assert.equal(r.statusCode, 400);
+  r = await api('PUT', '/settings/payments', { whop_secret: 'ws_' + 'a1b2c3d4e5f6'.repeat(3) });
+  assert.equal(r.json().has_whop_secret, true);
+  const whopSecret = 'ws_' + 'a1b2c3d4e5f6'.repeat(3);
+  // Wrong secret, then the right one (key = the secret string, as Whop's SDK uses it)
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.whop).pathname, payload: whopBody, headers: stdSig(whopBody, Buffer.from('ws_wrong')) });
+  assert.equal(r.statusCode, 401);
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.whop).pathname, payload: whopBody, headers: stdSig(whopBody, Buffer.from(whopSecret)) });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().result, 'paid');
+  const [wo] = await sql`SELECT * FROM orders WHERE provider = 'whop'`;
+  assert.equal(wo.contact_id, c.id, 'matched by email');
+  assert.equal(Number(wo.amount), 29.99);
+  assert.equal(wo.currency, 'USD');
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.whop).pathname, payload: whopBody, headers: stdSig(whopBody, Buffer.from(whopSecret)) });
+  assert.equal(r.json().result, 'already recorded');
+  // Renewal payments are not new sales
+  const renew = JSON.stringify({ type: 'payment.succeeded', data: { id: 'pay_2', currency: 'usd', total: { amount: '29.99' }, customer_email: 'buyer@example.com', billing_reason: 'subscription_cycle' } });
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.whop).pathname, payload: renew, headers: stdSig(renew, Buffer.from(whopSecret)) });
+  assert.equal(r.json().result, 'ignored');
+  // Refund
+  const wref = JSON.stringify({ type: 'refund.created', data: { id: 'rf_1', status: 'succeeded', payment: { id: 'pay_1' } } });
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.whop).pathname, payload: wref, headers: stdSig(wref, Buffer.from(whopSecret)) });
+  assert.equal(r.json().result, 'refunded');
+
+  // Polar: spec-style secret (whsec_ + base64 key), ref from the checkout link's reference_id
+  const polarKey = crypto.randomBytes(24);
+  const polarSecret = 'whsec_' + polarKey.toString('base64');
+  r = await api('PUT', '/settings/payments', { polar_secret: polarSecret });
+  assert.equal(r.json().has_polar_secret, true);
+  const [po] = await sql`INSERT INTO orders (workspace_id, product_id, account_id, contact_id, ref) VALUES (${mainWs}, ${productId}, ${accountId}, ${c.id}, 'igpolar1') RETURNING *`;
+  const polarBody = JSON.stringify({ type: 'order.paid', timestamp: new Date().toISOString(), data: { id: 'ord_1', status: 'paid', paid: true, total_amount: 1900, currency: 'usd', billing_reason: 'purchase', metadata: { reference_id: 'igpolar1' }, customer: { email: 'someone@else.com' } } });
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.polar).pathname, payload: polarBody, headers: stdSig(polarBody, Buffer.from('nope')) });
+  assert.equal(r.statusCode, 401);
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.polar).pathname, payload: polarBody, headers: stdSig(polarBody, polarKey) });
+  assert.equal(r.statusCode, 200, r.body);
+  const [pp] = await sql`SELECT * FROM orders WHERE id = ${po.id}`;
+  assert.equal(pp.status, 'paid');
+  assert.equal(Number(pp.amount), 19);
+  assert.equal(pp.provider_order_id, 'ord_1');
+  // Older Polar secrets: key is the secret string itself
+  await api('PUT', '/settings/payments', { polar_secret: 'polar_whs_legacysecret123' });
+  const cycle = JSON.stringify({ type: 'order.paid', data: { id: 'ord_2', total_amount: 1900, currency: 'usd', billing_reason: 'subscription_cycle', metadata: {}, customer: { email: 'x@y.com' } } });
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.polar).pathname, payload: cycle, headers: stdSig(cycle, Buffer.from('polar_whs_legacysecret123')) });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().result, 'ignored', 'renewals are not new sales');
+  const pref = JSON.stringify({ type: 'order.refunded', data: { id: 'ord_1', status: 'refunded' } });
+  r = await app.inject({ method: 'POST', url: new URL(settings.urls.polar).pathname, payload: pref, headers: stdSig(pref, Buffer.from('polar_whs_legacysecret123')) });
+  assert.equal(r.json().result, 'refunded');
+  await drainJobs();
+
+  // Checkout links
+  const pl = new URL(personalLink('https://buy.polar.sh/polar_cl_abc', 'igx', 'a@b.co'));
+  assert.equal(pl.searchParams.get('reference_id'), 'igx');
+  assert.equal(pl.searchParams.get('customer_email'), 'a@b.co');
+  assert.equal(personalLink('https://whop.com/checkout/plan_abc', 'igx', 'a@b.co'), 'https://whop.com/checkout/plan_abc');
+  // Secrets are validated and can be removed
+  assert.equal((await api('PUT', '/settings/payments', { whop_secret: 'bad secret!' })).statusCode, 400);
+  assert.equal((await api('PUT', '/settings/payments', { whop_secret: null })).json().has_whop_secret, false);
+});
+
 test('Sales: MCP tools', async () => {
   const p = await tool(apiKey, 'list_products', {});
   assert.equal(p.data[0].name, 'Couples Budget Planner');
