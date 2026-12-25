@@ -19,6 +19,8 @@ import {
   userCount,
 } from '../services/auth.js';
 import { HttpError } from '../util/errors.js';
+import { mainWorkspaceId } from '../context.js';
+import { handlePaymentWebhook } from '../services/sales.js';
 
 export const SESSION_COOKIE = 'igauto_session';
 
@@ -120,8 +122,15 @@ export async function publicRoutes(app: FastifyInstance) {
     if (!user) return reply.redirect('/login');
     const meta = await getMetaApp();
     if (!meta) return reply.redirect('/settings?error=' + encodeURIComponent('Add your Meta app ID and secret first'));
+    // Accounts connect into the user's workspace (client) or the one picked in the app (agency)
+    let workspaceId = user.workspace_id ?? (await mainWorkspaceId());
+    const wanted = String((req.query as any)?.workspace ?? '');
+    if (!user.workspace_id && /^[0-9a-f-]{36}$/i.test(wanted)) {
+      const [w] = await sql<{ id: string }[]>`SELECT id FROM workspaces WHERE id = ${wanted}`;
+      if (w) workspaceId = w.id;
+    }
     const state = randomToken(24);
-    await sql`INSERT INTO oauth_states (state, user_id) VALUES (${state}, ${user.id})`;
+    await sql`INSERT INTO oauth_states (state, user_id, workspace_id) VALUES (${state}, ${user.id}, ${workspaceId})`;
     const redirectUri = urls().oauthRedirectUrl;
     return reply.redirect(
       meta.loginConfigId
@@ -138,11 +147,14 @@ export async function publicRoutes(app: FastifyInstance) {
       return back({ error: reason === 'user_denied' ? 'The Instagram login was cancelled.' : friendlyOauthError(String(q.error_description ?? q.error_message ?? reason)) });
     }
     const state = String(q.state ?? '');
-    const rows = await sql`DELETE FROM oauth_states WHERE state = ${state} AND created_at > now() - interval '30 minutes' RETURNING user_id`;
+    const rows = await sql<{ user_id: string; workspace_id: string }[]>`
+      DELETE FROM oauth_states WHERE state = ${state} AND created_at > now() - interval '30 minutes' RETURNING user_id, workspace_id`;
     if (!rows.length) return back({ error: 'Login link expired or invalid. Please try connecting again.' });
     try {
-      const accs = await connectWithCode(String(q.code ?? ''));
-      return back({ connected: accs.map((a) => a.username).join(',') });
+      const r = await connectWithCode(String(q.code ?? ''), rows[0]!.workspace_id);
+      const params: Record<string, string> = { connected: r.accounts.map((a) => a.username).join(','), workspace: rows[0]!.workspace_id };
+      if (r.skipped.length) params.skipped = r.skipped.join(',');
+      return back(params);
     } catch (err: any) {
       logger.error({ err: err.message, body: err.body }, 'oauth callback failed');
       return back({ error: `Could not connect: ${err.message}` });
@@ -171,6 +183,19 @@ export async function publicRoutes(app: FastifyInstance) {
     }
     await ingestWebhook(req.body);
     return reply.send('EVENT_RECEIVED');
+  });
+
+  // ---------------- Payment provider webhooks (Stripe, Lemon Squeezy, Gumroad, generic) ----------------
+  app.post('/webhooks/payments/:token/:provider', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const { token, provider } = req.params as { token: string; provider: string };
+    const raw: Buffer = (req as any).rawBody ?? Buffer.from(typeof req.body === 'string' ? req.body : new URLSearchParams((req.body ?? {}) as any).toString());
+    try {
+      return await handlePaymentWebhook(token, provider, req.headers as any, raw, req.body);
+    } catch (err: any) {
+      if (err instanceof HttpError) return reply.code(err.statusCode).send({ error: err.message });
+      logger.error({ err: err.message, provider }, 'payment webhook failed');
+      return reply.code(500).send({ error: 'Could not process the payment' });
+    }
   });
 
   // Deauthorize callback (user removed the app)

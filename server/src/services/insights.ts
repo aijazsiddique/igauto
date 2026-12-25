@@ -1,6 +1,7 @@
 import { sql } from '../db.js';
 import { getAccount, clientFor, handleGraphError } from './accounts.js';
 import { GraphError } from '../graph.js';
+import { accountInWs, inWs } from '../context.js';
 
 /** Internal automation analytics from the events table */
 export async function overview(opts: { accountId?: string; days?: number }) {
@@ -16,7 +17,7 @@ export async function overview(opts: { accountId?: string; days?: number }) {
       count(*) FILTER (WHERE type = 'flow.button_clicked')::int AS button_clicks,
       count(*) FILTER (WHERE type = 'contact.created')::int AS new_contacts,
       count(*) FILTER (WHERE type = 'flow.completed')::int AS flows_completed
-    FROM events WHERE created_at > ${since} AND (${acc}::uuid IS NULL OR account_id = ${acc}::uuid)`;
+    FROM events WHERE created_at > ${since} AND (${acc}::uuid IS NULL OR account_id = ${acc}::uuid) AND ${accountInWs('account_id')}`;
   // One row per day (including days with no events), so charts have an even time axis
   const daily = await sql`
     WITH d AS (
@@ -30,16 +31,18 @@ export async function overview(opts: { accountId?: string; days?: number }) {
     FROM d LEFT JOIN events e
       ON e.created_at >= d.day AND e.created_at < d.day + interval '1 day'
       AND (${acc}::uuid IS NULL OR e.account_id = ${acc}::uuid)
+      AND ${accountInWs('e.account_id')}
     GROUP BY d.day ORDER BY d.day`;
   const topAutomations = await sql`
     SELECT a.id, a.name, a.trigger_type, count(e.id)::int AS triggered
     FROM automations a LEFT JOIN events e ON e.automation_id = a.id AND e.type = 'automation.triggered' AND e.created_at > ${since}
     WHERE (${acc}::uuid IS NULL OR a.account_id IS NULL OR a.account_id = ${acc}::uuid)
+      AND ${inWs('a.workspace_id')}
     GROUP BY a.id ORDER BY triggered DESC LIMIT 10`;
   const [contacts] = await sql`
     SELECT count(*)::int AS total,
       count(*) FILTER (WHERE last_inbound_at > now() - interval '24 hours')::int AS in_window
-    FROM contacts WHERE (${acc}::uuid IS NULL OR account_id = ${acc}::uuid)`;
+    FROM contacts WHERE (${acc}::uuid IS NULL OR account_id = ${acc}::uuid) AND ${accountInWs('account_id')}`;
   return { days, totals, daily, top_automations: topAutomations, contacts };
 }
 

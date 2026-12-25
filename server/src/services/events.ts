@@ -3,6 +3,7 @@ import { hmacSha256Hex } from '../crypto.js';
 import { enqueue, registerJob } from '../jobs.js';
 import { logger } from '../logger.js';
 import { assertPublicUrl } from '../util/net.js';
+import { mainWorkspaceId, wsId } from '../context.js';
 
 export const OUTGOING_EVENT_TYPES = [
   'message.received',
@@ -19,6 +20,12 @@ export const OUTGOING_EVENT_TYPES = [
   'post.failed',
   'account.connected',
   'account.token_error',
+  'ai.replied',
+  'ai.handoff',
+  'ai.failed',
+  'order.created',
+  'order.paid',
+  'giveaway.drawn',
 ] as const;
 
 export interface EventInput {
@@ -27,6 +34,8 @@ export interface EventInput {
   contactId?: string | null;
   automationId?: string | null;
   flowId?: string | null;
+  /** used for events that have no account */
+  workspaceId?: string | null;
   data?: Record<string, unknown>;
 }
 
@@ -36,8 +45,13 @@ export async function emit(ev: EventInput): Promise<void> {
     await sql`
       INSERT INTO events (account_id, contact_id, automation_id, flow_id, type, data)
       VALUES (${ev.accountId ?? null}, ${ev.contactId ?? null}, ${ev.automationId ?? null}, ${ev.flowId ?? null}, ${ev.type}, ${sql.json((ev.data ?? {}) as any)})`;
+    // Webhooks of the workspace that owns the account (or of the current request's workspace)
+    const ws = ev.accountId
+      ? (await sql<{ workspace_id: string }[]>`SELECT workspace_id FROM ig_accounts WHERE id = ${ev.accountId}`)[0]?.workspace_id
+      : (ev.workspaceId ?? wsId() ?? (await mainWorkspaceId()));
+    if (!ws) return;
     const hooks = await sql<{ id: string }[]>`
-      SELECT id FROM outgoing_webhooks WHERE active AND (${ev.type} = ANY(events) OR '*' = ANY(events))`;
+      SELECT id FROM outgoing_webhooks WHERE active AND workspace_id = ${ws} AND (${ev.type} = ANY(events) OR '*' = ANY(events))`;
     for (const h of hooks) {
       await enqueue('webhook.deliver', {
         hookId: h.id,

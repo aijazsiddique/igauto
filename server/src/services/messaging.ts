@@ -4,6 +4,7 @@ import { HttpError } from '../util/errors.js';
 import { IgAccountRow, clientFor, handleGraphError } from './accounts.js';
 import { ContactRow, inHumanAgentWindow, inWindow } from './contacts.js';
 import { emit } from './events.js';
+import { accountInWs } from '../context.js';
 
 export interface Button {
   id?: string;
@@ -142,7 +143,7 @@ export function renderMessage(
   return parts;
 }
 
-export type SendSource = 'automation' | 'inbox' | 'api' | 'mcp' | 'broadcast';
+export type SendSource = 'automation' | 'inbox' | 'api' | 'mcp' | 'broadcast' | 'ai' | 'sales' | 'giveaway';
 
 export interface SendOptions {
   source: SendSource;
@@ -232,7 +233,7 @@ export async function sendMessageData(
 export async function listMessages(contactId: string, limit = 50, before?: string) {
   const rows = await sql`
     SELECT id, direction, mid, text, attachments, kind, source, status, error, payload, created_at
-    FROM messages WHERE contact_id = ${contactId}
+    FROM messages WHERE contact_id = ${contactId} AND ${accountInWs('account_id')}
       AND (${before ?? null}::timestamptz IS NULL OR created_at < ${before ?? null}::timestamptz)
     ORDER BY created_at DESC LIMIT ${Math.min(limit, 200)}`;
   return rows.reverse();
@@ -247,6 +248,7 @@ export async function listConversations(opts: { accountId?: string; unreadOnly?:
     FROM contacts c JOIN ig_accounts a ON a.id = c.account_id
     WHERE EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = c.id)
       AND (${opts.accountId ?? null}::uuid IS NULL OR c.account_id = ${opts.accountId ?? null}::uuid)
+      AND ${accountInWs('c.account_id')}
       AND (${!!opts.unreadOnly} = false OR c.unread_count > 0)
       AND (${search}::text IS NULL OR lower(coalesce(c.username,'')) LIKE ${search} OR lower(coalesce(c.name,'')) LIKE ${search})
     ORDER BY c.last_interaction_at DESC NULLS LAST
@@ -254,5 +256,5 @@ export async function listConversations(opts: { accountId?: string; unreadOnly?:
 }
 
 export async function markRead(contactId: string) {
-  await sql`UPDATE contacts SET unread_count = 0 WHERE id = ${contactId}`;
+  await sql`UPDATE contacts SET unread_count = 0 WHERE id = ${contactId} AND ${accountInWs('account_id')}`;
 }

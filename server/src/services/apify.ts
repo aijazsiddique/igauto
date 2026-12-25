@@ -103,7 +103,9 @@ export async function spentThisMonth(): Promise<number> {
 export class ApifyUnavailable extends Error {}
 
 /** Throws ApifyUnavailable with a readable reason when Apify can't be used now */
-export async function requireApify(purpose: 'discovery' | 'scan'): Promise<ApifySettings> {
+export async function requireApify(purpose: 'discovery' | 'scan', workspaceId: string): Promise<ApifySettings> {
+  const [w] = await sql<{ allow_apify: boolean }[]>`SELECT allow_apify FROM workspaces WHERE id = ${workspaceId}`;
+  if (!w?.allow_apify) throw new ApifyUnavailable('Apify is not turned on for this workspace (the owner can allow it in Settings > Workspaces)');
   const s = await getApifySettings();
   if (!s.token) throw new ApifyUnavailable('Apify is not set up (add your Apify API token in Settings)');
   if (purpose === 'discovery' && !s.useForDiscovery) throw new ApifyUnavailable('Apify discovery is turned off in Settings');

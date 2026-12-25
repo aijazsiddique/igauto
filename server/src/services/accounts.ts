@@ -17,9 +17,12 @@ import { enqueue, registerJob } from '../jobs.js';
 import { emit } from './events.js';
 import { logger } from '../logger.js';
 import { HttpError } from '../util/errors.js';
+import { inWs } from '../context.js';
 
 export interface IgAccountRow {
   id: string;
+  workspace_id: string;
+  brand_notes: string;
   ig_id: string;
   app_scoped_id: string | null;
   username: string;
@@ -57,12 +60,12 @@ export function publicAccount(a: IgAccountRow) {
 }
 
 export async function listAccounts() {
-  const rows = await sql<IgAccountRow[]>`SELECT * FROM ig_accounts ORDER BY created_at`;
+  const rows = await sql<IgAccountRow[]>`SELECT * FROM ig_accounts WHERE ${inWs('workspace_id')} ORDER BY created_at`;
   return rows.map(publicAccount);
 }
 
 export async function getAccount(id: string): Promise<IgAccountRow> {
-  const rows = await sql<IgAccountRow[]>`SELECT * FROM ig_accounts WHERE id = ${id}`;
+  const rows = await sql<IgAccountRow[]>`SELECT * FROM ig_accounts WHERE id = ${id} AND ${inWs('workspace_id')}`;
   if (!rows[0]) throw new HttpError(404, 'Account not found');
   return rows[0];
 }
@@ -77,7 +80,7 @@ export async function resolveAccount(ref: string): Promise<IgAccountRow> {
   const r = ref.replace(/^@/, '');
   const rows = await sql<IgAccountRow[]>`
     SELECT * FROM ig_accounts
-    WHERE id::text = ${r} OR ig_id = ${r} OR lower(username) = lower(${r})
+    WHERE (id::text = ${r} OR ig_id = ${r} OR lower(username) = lower(${r})) AND ${inWs('workspace_id')}
     LIMIT 1`;
   if (!rows[0]) throw new HttpError(404, `Instagram account "${ref}" not found`);
   return rows[0];
@@ -103,14 +106,22 @@ interface ProfileInput {
   expires: Date | null;
   scopes: string[];
   host: ApiHost;
+  workspaceId: string;
+}
+
+/** Thrown when an Instagram account is already connected in another workspace. */
+export class OtherWorkspaceError extends HttpError {
+  constructor(public username: string) {
+    super(409, `@${username} is already connected in another workspace. Remove it there first.`);
+  }
 }
 
 async function upsertAccount(p: ProfileInput): Promise<IgAccountRow> {
   const { me } = p;
-  const [row] = await sql<IgAccountRow[]>`
-    INSERT INTO ig_accounts (ig_id, app_scoped_id, username, name, profile_picture_url, followers_count, media_count,
+  const rows = await sql<IgAccountRow[]>`
+    INSERT INTO ig_accounts (workspace_id, ig_id, app_scoped_id, username, name, profile_picture_url, followers_count, media_count,
       account_type, access_token_enc, token_expires_at, scopes, api_host, status, status_message, last_synced_at)
-    VALUES (${p.igId}, ${p.appScopedId}, ${me.username}, ${me.name ?? null}, ${me.profile_picture_url ?? null},
+    VALUES (${p.workspaceId}, ${p.igId}, ${p.appScopedId}, ${me.username}, ${me.name ?? null}, ${me.profile_picture_url ?? null},
       ${me.followers_count ?? null}, ${me.media_count ?? null}, ${me.account_type ?? null}, ${encrypt(p.token)},
       ${p.expires}, ${p.scopes}, ${p.host}, 'active', NULL, now())
     ON CONFLICT (ig_id) DO UPDATE SET
@@ -120,19 +131,29 @@ async function upsertAccount(p: ProfileInput): Promise<IgAccountRow> {
       access_token_enc = EXCLUDED.access_token_enc, token_expires_at = EXCLUDED.token_expires_at,
       scopes = EXCLUDED.scopes, api_host = EXCLUDED.api_host, status = 'active', status_message = NULL,
       last_synced_at = now(), updated_at = now()
+    WHERE ig_accounts.workspace_id = EXCLUDED.workspace_id
     RETURNING *`;
+  const row = rows[0];
+  if (!row) throw new OtherWorkspaceError(String(me.username ?? p.igId));
   await subscribeWebhooks(row!).catch((err) => logger.warn({ err: err.message }, 'webhook subscribe failed'));
   await emit({ type: 'account.connected', accountId: row!.id, data: { username: row!.username } });
-  return (await getAccount(row!.id))!;
+  const [fresh] = await sql<IgAccountRow[]>`SELECT * FROM ig_accounts WHERE id = ${row.id}`;
+  return fresh!;
+}
+
+export interface ConnectResult {
+  accounts: IgAccountRow[];
+  /** usernames that belong to another workspace and were left alone */
+  skipped: string[];
 }
 
 /** Complete OAuth: exchange code, fetch profile(s), store/update account(s), subscribe webhooks */
-export async function connectWithCode(code: string): Promise<IgAccountRow[]> {
+export async function connectWithCode(code: string, workspaceId: string): Promise<ConnectResult> {
   const meta = await getMetaApp();
   if (!meta) throw new HttpError(400, 'Add your Meta app ID and secret in Settings first');
   const { oauthRedirectUrl } = urls();
   const cleanCode = code.replace(/#_$/, '');
-  if (meta.loginConfigId) return connectUnified(meta.appId, meta.appSecret, oauthRedirectUrl, cleanCode);
+  if (meta.loginConfigId) return connectUnified(meta.appId, meta.appSecret, oauthRedirectUrl, cleanCode, workspaceId);
 
   const short = await exchangeCode(meta.appId, meta.appSecret, oauthRedirectUrl, cleanCode);
   const long = await exchangeLongLived(meta.appSecret, short.access_token);
@@ -148,12 +169,13 @@ export async function connectWithCode(code: string): Promise<IgAccountRow[]> {
     expires: new Date(Date.now() + (long.expires_in ?? 60 * 86400) * 1000),
     scopes,
     host: 'instagram',
+    workspaceId,
   });
-  return [row];
+  return { accounts: [row], skipped: [] };
 }
 
 /** Unified login: one login can share several Instagram accounts; each is stored with the same token. */
-async function connectUnified(appId: string, appSecret: string, redirectUri: string, code: string): Promise<IgAccountRow[]> {
+async function connectUnified(appId: string, appSecret: string, redirectUri: string, code: string, workspaceId: string): Promise<ConnectResult> {
   let tok = await exchangeCodeUnified(appId, appSecret, redirectUri, code);
   // System user tokens come back without expires_in and never expire. User tokens are short-lived: make them 60-day.
   if (tok.expires_in && tok.expires_in < 7 * 86400) {
@@ -169,13 +191,21 @@ async function connectUnified(appId: string, appSecret: string, redirectUri: str
   }
   const scopes = await grantedPermissions(tok.access_token);
   const rows: IgAccountRow[] = [];
+  const skipped: string[] = [];
   for (const acc of igAccounts) {
     const me = await new IgClient(acc.id, tok.access_token, 'facebook').me();
-    rows.push(
-      await upsertAccount({ igId: acc.id, appScopedId: acc.id, me: { username: acc.username, ...me }, token: tok.access_token, expires, scopes, host: 'facebook' }),
-    );
+    try {
+      rows.push(
+        await upsertAccount({ igId: acc.id, appScopedId: acc.id, me: { username: acc.username, ...me }, token: tok.access_token, expires, scopes, host: 'facebook', workspaceId }),
+      );
+    } catch (err) {
+      // One Meta login can share accounts of several workspaces: connect the ones that are free, leave the rest alone.
+      if (err instanceof OtherWorkspaceError) skipped.push(err.username);
+      else throw err;
+    }
   }
-  return rows;
+  if (!rows.length && skipped.length) throw new OtherWorkspaceError(skipped.join(', @'));
+  return { accounts: rows, skipped };
 }
 
 export async function subscribeWebhooks(a: IgAccountRow) {
@@ -229,7 +259,11 @@ export async function refreshToken(id: string) {
   }
 }
 
-export async function updateAccount(id: string, patch: { automation_enabled?: boolean }) {
+export async function updateAccount(id: string, patch: { automation_enabled?: boolean; brand_notes?: string }) {
+  await getAccount(id);
+  if (patch.brand_notes !== undefined) {
+    await sql`UPDATE ig_accounts SET brand_notes = ${String(patch.brand_notes).slice(0, 4000)}, updated_at = now() WHERE id = ${id}`;
+  }
   if (patch.automation_enabled !== undefined) {
     await sql`UPDATE ig_accounts SET automation_enabled = ${patch.automation_enabled}, updated_at = now() WHERE id = ${id}`;
   }
@@ -237,6 +271,7 @@ export async function updateAccount(id: string, patch: { automation_enabled?: bo
 }
 
 export async function deleteAccount(id: string) {
+  await getAccount(id);
   await sql`DELETE FROM ig_accounts WHERE id = ${id}`;
 }
 

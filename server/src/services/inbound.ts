@@ -6,6 +6,7 @@ import { ContactRow, getContact, refreshProfile, upsertContact } from './contact
 import { emit } from './events.js';
 import { candidateAutomations, fireAutomation, getAutomation, handleCommentAutomations, keywordMatch } from './automations.js';
 import { handleFlowPayload, handleWaitingInput, resumeWaitingReply } from './flows.js';
+import { maybeQueueReply } from './aiAgent.js';
 
 /** Store raw webhook payload and queue processing. Returns quickly so Meta gets a 200. */
 export async function ingestWebhook(payload: any) {
@@ -148,14 +149,14 @@ export async function handleMessaging(account: IgAccountRow, m: any) {
     if (await handleFlowPayload(account, contact, payload, text ?? undefined)) return;
     if (payload.startsWith('IB|')) {
       const auto = await getAutomation(payload.slice(3)).catch(() => null);
-      if (auto?.active) await fireAutomation(auto, account, contact, { trigger: 'ice_breaker', text: text ?? undefined });
+      if (auto?.active && auto.workspace_id === account.workspace_id) await fireAutomation(auto, account, contact, { trigger: 'ice_breaker', text: text ?? undefined });
       return;
     }
   }
 
   // 2) ig.me referral links
   if (referral?.ref) {
-    const autos = await candidateAutomations(account.id, ['ref_url']);
+    const autos = await candidateAutomations(account, ['ref_url']);
     const a = autos.find((x) => (x.config.ref ?? '').toLowerCase() === String(referral.ref).toLowerCase());
     if (a) {
       await fireAutomation(a, account, contact, { trigger: 'ref_url', text: referral.ref });
@@ -165,14 +166,14 @@ export async function handleMessaging(account: IgAccountRow, m: any) {
 
   // 3) Story mention
   if (storyMention) {
-    const autos = await candidateAutomations(account.id, ['story_mention']);
+    const autos = await candidateAutomations(account, ['story_mention']);
     for (const a of autos) if (await fireAutomation(a, account, contact, { trigger: 'story_mention' })) return;
     return;
   }
 
   // 4) Story reply
   if (storyReply) {
-    const autos = await candidateAutomations(account.id, ['story_reply']);
+    const autos = await candidateAutomations(account, ['story_reply']);
     for (const a of autos) {
       const kws = a.config.keywords ?? [];
       if (!keywordMatch(text ?? '', kws, kws.length ? (a.config.match ?? 'contains') : 'any')) continue;
@@ -186,7 +187,7 @@ export async function handleMessaging(account: IgAccountRow, m: any) {
 
   // 6) DM keywords
   if (text) {
-    const autos = await candidateAutomations(account.id, ['dm_keyword']);
+    const autos = await candidateAutomations(account, ['dm_keyword']);
     for (const a of autos) {
       if (!keywordMatch(text, a.config.keywords, a.config.match ?? 'contains')) continue;
       if (await fireAutomation(a, account, contact, { trigger: 'dm_keyword', text })) return;
@@ -196,15 +197,18 @@ export async function handleMessaging(account: IgAccountRow, m: any) {
   // 7) Paused flows waiting for the user to reply (after a private reply)
   if (await resumeWaitingReply(contact)) return;
 
-  // 8) Welcome (first message ever)
+  // 8) AI assistant answers text that no flow or keyword automation handled (welcome and default replies are skipped while it is on)
+  if (text && (await maybeQueueReply(account, contact))) return;
+
+  // 9) Welcome (first message ever)
   const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM messages WHERE contact_id = ${contact.id} AND direction = 'in' AND kind NOT IN ('reaction')`;
   if (created || n <= 1) {
-    const autos = await candidateAutomations(account.id, ['welcome']);
+    const autos = await candidateAutomations(account, ['welcome']);
     for (const a of autos) if (await fireAutomation(a, account, contact, { trigger: 'welcome', text: text ?? undefined })) return;
   }
 
-  // 9) Default reply
-  const defs = await candidateAutomations(account.id, ['default_reply']);
+  // 10) Default reply
+  const defs = await candidateAutomations(account, ['default_reply']);
   for (const a of defs) if (await fireAutomation(a, account, contact, { trigger: 'default_reply', text: text ?? undefined })) return;
 }
 

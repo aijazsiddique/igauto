@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { sql } from '../db.js';
 import { HttpError } from '../util/errors.js';
+import { accountInWs } from '../context.js';
 import { RetryLater, enqueue, registerJob } from '../jobs.js';
 import { getAccount, clientFor, handleGraphError } from './accounts.js';
 import { emit } from './events.js';
@@ -21,6 +22,7 @@ export async function listPosts(accountId?: string) {
   return sql`
     SELECT p.*, a.username AS account_username FROM scheduled_posts p JOIN ig_accounts a ON a.id = p.account_id
     WHERE (${accountId ?? null}::uuid IS NULL OR p.account_id = ${accountId ?? null}::uuid)
+      AND ${accountInWs('p.account_id')}
     ORDER BY p.scheduled_at DESC LIMIT 300`;
 }
 
@@ -41,13 +43,13 @@ export async function createPost(raw: unknown) {
 }
 
 export async function cancelPost(id: string) {
-  const r = await sql`UPDATE scheduled_posts SET status = 'cancelled', updated_at = now() WHERE id = ${id} AND status = 'scheduled' RETURNING *`;
+  const r = await sql`UPDATE scheduled_posts SET status = 'cancelled', updated_at = now() WHERE id = ${id} AND status = 'scheduled' AND ${accountInWs('account_id')} RETURNING *`;
   if (!r.length) throw new HttpError(409, 'Only scheduled posts can be cancelled');
   return r[0];
 }
 
 export async function deletePost(id: string) {
-  await sql`DELETE FROM scheduled_posts WHERE id = ${id} AND status <> 'publishing'`;
+  await sql`DELETE FROM scheduled_posts WHERE id = ${id} AND status <> 'publishing' AND ${accountInWs('account_id')}`;
 }
 
 function isVideo(url: string) {

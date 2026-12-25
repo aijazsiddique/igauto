@@ -17,6 +17,12 @@ import * as media from './services/media.js';
 import * as competitors from './services/competitors.js';
 import * as apify from './services/apify.js';
 import { HttpError } from './util/errors.js';
+import { inWs, requireWs, runWithContext } from './context.js';
+import * as ai from './services/ai.js';
+import * as aiAgent from './services/aiAgent.js';
+import * as ideas from './services/ideas.js';
+import * as sales from './services/sales.js';
+import * as giveaways from './services/giveaways.js';
 
 export const FLOW_GUIDE = `
 # igauto flow graph format
@@ -38,6 +44,9 @@ Edges connect nodes: { "source": nodeId, "sourceHandle": handle, "target": nodeI
 - webhook    data { url, method: POST|GET, headers?, save_to_field? }   handles: "next", "error". POSTs {account, contact, last_input}. The response may contain
              { "messages": ["text" | MessageData], "set_fields": {..}, "add_tags": [..], "remove_tags": [..] } and those are applied (good for AI replies).
 - goto       data { flow_id }                             starts another flow
+- checkout   data { product_id, text?, button_title? }    sends a personal checkout link for a product (create_product) as a button; handles: "next".
+             Put an input step with field_key "email" (validation email) before it so the order knows the buyer's email. When the payment
+             provider reports the payment, the buyer gets the product's buyer tag and the download message.
 - end        data {}
 
 ## MessageData
@@ -176,10 +185,10 @@ export function buildMcpServer(): McpServer {
   t('update_contact', { description: 'Add/remove tags, set custom fields, notes, subscription, or pause automations for a contact (live chat takeover).', inputSchema: { contact_id: z.string().uuid(), add_tags: z.array(z.string()).optional(), remove_tags: z.array(z.string()).optional(), fields: z.record(z.string(), z.any()).optional(), notes: z.string().optional(), subscribed: z.boolean().optional(), pause_automation_minutes: z.number().int().nullable().optional() } },
     wrap((a: any) => { const { contact_id, ...patch } = a; return contacts.updateContact(contact_id, patch); }));
   t('list_tags', { description: 'All tags with contact counts.', inputSchema: {} },
-    wrap(() => sql`SELECT t.name, t.color, (SELECT count(*)::int FROM contact_tags ct WHERE ct.tag_id = t.id) AS contacts FROM tags t ORDER BY t.name`));
-  t('list_custom_fields', { description: 'Custom field definitions.', inputSchema: {} }, wrap(() => sql`SELECT key, name, type FROM custom_fields ORDER BY name`));
+    wrap(() => sql`SELECT t.name, t.color, (SELECT count(*)::int FROM contact_tags ct WHERE ct.tag_id = t.id) AS contacts FROM tags t WHERE ${inWs('t.workspace_id')} ORDER BY t.name`));
+  t('list_custom_fields', { description: 'Custom field definitions.', inputSchema: {} }, wrap(() => sql`SELECT key, name, type FROM custom_fields WHERE ${inWs('workspace_id')} ORDER BY name`));
   t('create_custom_field', { description: 'Define a custom field.', inputSchema: { key: z.string().regex(/^[a-zA-Z0-9_]{1,64}$/), name: z.string(), type: z.enum(['text', 'number', 'email', 'phone', 'date', 'boolean']).optional() } },
-    wrap((a: any) => sql`INSERT INTO custom_fields (key, name, type) VALUES (${a.key}, ${a.name}, ${a.type ?? 'text'}) ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, type = EXCLUDED.type RETURNING key, name, type`));
+    wrap((a: any) => sql`INSERT INTO custom_fields (workspace_id, key, name, type) VALUES (${requireWs()}, ${a.key}, ${a.name}, ${a.type ?? 'text'}) ON CONFLICT (workspace_id, key) DO UPDATE SET name = EXCLUDED.name, type = EXCLUDED.type RETURNING key, name, type`));
 
   // ---- flows ----
   t('list_flows', { description: 'List flows.', inputSchema: { account: accountRef.optional() } }, wrap(async (a: any) => flows.listFlows((await acc(a.account))?.id)));
@@ -317,6 +326,77 @@ export function buildMcpServer(): McpServer {
       return { apify: await apify.publicApifySettings(), scans: await competitors.listScans(n?.id, a.limit ?? 20) };
     }));
 
+
+  // ---- AI assistant for DMs ----
+  t('list_ai_providers', { description: 'AI providers set up in igauto (OpenAI, OpenRouter, Claude or compatible APIs) with their default model. Keys are never returned.', inputSchema: {} },
+    wrap(() => ai.listProviders()));
+  t('get_ai_assistant', { description: 'The AI DM assistants: which account, on/off, provider, model, instructions, knowledge (FAQ, products, prices), hand-off settings and replies/hand-offs in the last 7 days.', inputSchema: {} },
+    wrap(async () => {
+      const list = await aiAgent.listAgents();
+      return Promise.all(list.map(async (g: any) => ({ ...g, knowledge: (await aiAgent.getAgent(g.id)).knowledge })));
+    }));
+  const agentFields = {
+    account: accountRef.optional().describe('Leave empty for every account of the workspace'),
+    name: z.string().optional(), active: z.boolean().optional(), provider_id: z.string().uuid().nullable().optional(), model: z.string().optional(),
+    instructions: z.string().optional().describe('Tone and rules for the assistant'), knowledge: z.string().optional().describe('FAQ, product notes, prices, links the assistant may use'),
+    handoff_keywords: z.array(z.string()).optional(), handoff_message: z.string().optional(), handoff_tag: z.string().optional(),
+    pause_minutes: z.number().int().optional(), max_replies_per_day: z.number().int().optional(), reply_delay_seconds: z.number().int().optional(),
+    history_messages: z.number().int().optional(), max_tokens: z.number().int().optional(), temperature: z.number().nullable().optional(),
+  };
+  t('save_ai_assistant', { description: 'Create the AI DM assistant, or update it when assistant_id is given. When on, it answers DMs that no flow or keyword automation handles (welcome and default replies are skipped), only inside the 24h window, and hands off to a person (tag + pause) when unsure.', inputSchema: { assistant_id: z.string().uuid().optional(), ...agentFields } },
+    wrap(async (a: any) => {
+      const { assistant_id, account, ...rest } = a;
+      const patch: any = { ...rest };
+      if (account !== undefined) patch.account_id = account ? (await acc(account))!.id : null;
+      return assistant_id ? aiAgent.updateAgent(assistant_id, patch) : aiAgent.createAgent(patch);
+    }));
+  t('test_ai_assistant', { description: 'Try the AI assistant on a made-up conversation. Nothing is sent to Instagram. Returns the reply and whether it would hand off.', inputSchema: { assistant_id: z.string().uuid(), messages: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string() })).min(1) } },
+    wrap((a: any) => aiAgent.testAgent({ agent_id: a.assistant_id, messages: a.messages })));
+
+  // ---- Reel scripts from outlier posts ----
+  t('generate_reel_script', { description: 'Write Reel hooks, a beat-by-beat script, caption and hashtags for your account from competitor outlier posts (ids from get_outlier_posts). Waits for the result (up to about 3 minutes). Uses the workspace AI provider.', inputSchema: {
+      post_ids: z.array(z.string().uuid()).min(1).max(3), account: accountRef.optional().describe('Your account the Reel is for (its brand notes are used)'),
+      notes: z.string().optional().describe('Anything the script should include or avoid'), provider_id: z.string().uuid().optional(), model: z.string().optional() } },
+    wrap(async (a: any) => ideas.generateAndWait({ post_ids: a.post_ids, account_id: (await acc(a.account))?.id ?? null, notes: a.notes, provider_id: a.provider_id ?? null, model: a.model })));
+  t('list_reel_scripts', { description: 'Saved Reel scripts with hooks, beats, caption, hashtags, status (ready, planned, posted, archived) and the competitor post they came from.', inputSchema: { status: z.enum(ideas.IDEA_STATUSES).optional(), limit: z.number().int().min(1).max(200).optional() } },
+    wrap((a: any) => ideas.listIdeas({ status: a.status, limit: a.limit ?? 50 })));
+  t('update_reel_script', { description: 'Edit a saved Reel script or set its status (ready, planned, posted, archived).', inputSchema: { script_id: z.string().uuid(), status: z.enum(['ready', 'planned', 'posted', 'archived']).optional(), title: z.string().optional(), hooks: z.array(z.string()).optional(), caption: z.string().optional(), hashtags: z.array(z.string()).optional(), cta: z.string().optional(), user_notes: z.string().optional() } },
+    wrap((a: any) => { const { script_id, ...rest } = a; return ideas.updateIdea(script_id, rest); }));
+
+  // ---- Sales in DMs ----
+  t('list_products', { description: 'Digital products sold in DMs, with checkout link, download link, buyer tag, paid orders and revenue.', inputSchema: {} }, wrap(() => sales.listProducts()));
+  t('create_product', { description: 'Add a product to sell in DMs. checkout_url is your Stripe Payment Link, Lemon Squeezy, Gumroad or other checkout page; delivery_url is the download link sent after payment. Then use a flow "checkout" step (see get_flow_guide) or create_sales_automation.', inputSchema: {
+      name: z.string(), price_text: z.string().optional().describe('Shown in the message, e.g. "$9"'), checkout_url: z.string().url(), delivery_url: z.string().url().optional(),
+      delivery_message: z.string().optional(), buyer_tag: z.string().optional(), description: z.string().optional() } },
+    wrap((a: any) => sales.createProduct(a)));
+  t('create_sales_automation', { description: 'Create a ready-made sales flow for a product: keyword (DM or comment) -> ask for email -> personal checkout link. It is created turned OFF; turn it on with update_automation after checking it.', inputSchema: {
+      product_id: z.string().uuid(), keyword: z.string(), trigger: z.enum(['dm_keyword', 'comment']).optional(), account: accountRef.optional(), ask_email: z.boolean().optional() } },
+    wrap(async (a: any) => sales.createSalesAutomation(a.product_id, { keyword: a.keyword, trigger: a.trigger, ask_email: a.ask_email, account_id: (await acc(a.account))?.id ?? null })));
+  t('list_orders', { description: 'Orders: pending checkout links and paid orders with email, amount, provider, delivery status.', inputSchema: { status: z.enum(['pending', 'paid', 'refunded', 'cancelled']).optional(), search: z.string().optional(), limit: z.number().int().max(500).optional() } },
+    wrap((a: any) => sales.listOrders({ status: a.status, search: a.search, limit: a.limit })));
+  t('get_sales_summary', { description: 'Paid orders, pending links and revenue for the last N days.', inputSchema: { days: z.number().int().min(1).max(3650).optional() } },
+    wrap((a: any) => sales.salesSummary(a.days ?? 30)));
+
+  // ---- Giveaways ----
+  const ruleShape = {
+    winners: z.number().int().min(1).max(50).optional(), backups: z.number().int().min(0).max(20).optional(), keyword: z.string().optional().describe('Comment must contain this'),
+    min_mentions: z.number().int().min(0).max(10).optional().describe('Friends the comment must tag'), one_entry_per_person: z.boolean().optional(), include_replies: z.boolean().optional(),
+    exclude_own_account: z.boolean().optional(), exclude_usernames: z.array(z.string()).optional(), ends_at: z.string().optional().describe('ISO time; later comments do not count'),
+    must_follow: z.boolean().optional(), unknown_follow: z.enum(['exclude', 'include']).optional().describe('Instagram only shows follow status for people who messaged the account'),
+  };
+  t('create_giveaway', { description: 'Set up a giveaway on one of your posts (media id from list_media) with rules. Then call draw_giveaway.', inputSchema: { account: accountRef, media_id: z.string(), title: z.string().optional(), ...ruleShape } },
+    wrap(async (a: any) => {
+      const { account, media_id, title, ...rules } = a;
+      return giveaways.createGiveaway({ account_id: (await acc(account))!.id, media_id, title, rules });
+    }));
+  t('draw_giveaway', { description: 'Read all comments of the giveaway post, apply the rules and pick winners and backups at random (secure random). Waits up to about 2 minutes for the result.', inputSchema: { giveaway_id: z.string().uuid() } },
+    wrap(async (a: any) => {
+      await giveaways.getGiveaway(a.giveaway_id);
+      await giveaways.runDraw(a.giveaway_id);
+      return giveaways.getGiveaway(a.giveaway_id);
+    }));
+  t('list_giveaways', { description: 'Giveaways with status, comment counts and winners.', inputSchema: {} }, wrap(() => giveaways.listGiveaways()));
+
   // ---- analytics ----
   t('get_analytics', { description: 'Automation analytics: messages, comments, triggers, clicks, new contacts per day, top automations.', inputSchema: { account: accountRef.optional(), days: z.number().int().min(1).max(365).optional() } },
     wrap(async (a: any) => insights.overview({ accountId: (await acc(a.account))?.id, days: a.days })));
@@ -324,20 +404,21 @@ export function buildMcpServer(): McpServer {
   return server;
 }
 
-async function authorize(req: FastifyRequest, reply: FastifyReply): Promise<boolean> {
+async function authorize(req: FastifyRequest, reply: FastifyReply): Promise<{ id: string; workspace_id: string } | null> {
   const auth = String(req.headers.authorization ?? '');
   const headerKey = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : undefined;
   const key = await verifyApiKey(headerKey ?? String(req.headers['x-api-key'] ?? ''));
   if (!key) {
     reply.code(401).header('WWW-Authenticate', 'Bearer').send({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized: pass your igauto API key as "Authorization: Bearer iga_..."' }, id: null });
-    return false;
+    return null;
   }
-  return true;
+  return key;
 }
 
 export async function mcpRoutes(app: FastifyInstance) {
   app.post('/mcp', async (req, reply) => {
-    if (!(await authorize(req, reply))) return;
+    const key = await authorize(req, reply);
+    if (!key) return;
     const server = buildMcpServer();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.hijack();
@@ -347,7 +428,8 @@ export async function mcpRoutes(app: FastifyInstance) {
     });
     try {
       await server.connect(transport);
-      await transport.handleRequest(req.raw, reply.raw, req.body);
+      // Tools act only inside the API key's workspace
+      await runWithContext({ workspaceId: key.workspace_id, agency: false, apiKeyId: key.id, role: 'api' }, () => transport.handleRequest(req.raw, reply.raw, req.body));
     } catch (err) {
       logger.error({ err }, 'mcp request failed');
       if (!reply.raw.headersSent) {

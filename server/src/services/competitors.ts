@@ -15,6 +15,7 @@ import { HttpError } from '../util/errors.js';
 import { GraphError } from '../graph.js';
 import { clientFor, type IgAccountRow } from './accounts.js';
 import * as apify from './apify.js';
+import { inWs, requireWs } from '../context.js';
 
 // ---------------------------------------------------------------- types & validation
 
@@ -63,6 +64,7 @@ export type NicheInput = z.input<typeof nicheInput>;
 
 export interface NicheRow {
   id: string;
+  workspace_id: string;
   name: string;
   keywords: string[];
   hashtags: string[];
@@ -127,11 +129,12 @@ export async function listNiches() {
       (SELECT count(*)::int FROM competitor_posts p WHERE p.niche_id = n.id AND p.is_outlier) AS outlier_count,
       (SELECT count(*)::int FROM competitor_posts p WHERE p.niche_id = n.id) AS post_count
     FROM competitor_niches n LEFT JOIN ig_accounts a ON a.id = n.source_account_id
+    WHERE ${inWs('n.workspace_id')}
     ORDER BY n.created_at`;
 }
 
 export async function getNiche(id: string): Promise<NicheRow> {
-  const [n] = await sql<NicheRow[]>`SELECT * FROM competitor_niches WHERE id = ${id}`;
+  const [n] = await sql<NicheRow[]>`SELECT * FROM competitor_niches WHERE id = ${id} AND ${inWs('workspace_id')}`;
   if (!n) throw new HttpError(404, 'Niche not found');
   return n;
 }
@@ -140,14 +143,14 @@ export async function getNiche(id: string): Promise<NicheRow> {
 export async function resolveNiche(ref: string): Promise<NicheRow> {
   const r = String(ref ?? '').trim();
   const rows = await sql<NicheRow[]>`
-    SELECT * FROM competitor_niches WHERE id::text = ${r} OR lower(name) = lower(${r}) ORDER BY created_at LIMIT 1`;
+    SELECT * FROM competitor_niches WHERE (id::text = ${r} OR lower(name) = lower(${r})) AND ${inWs('workspace_id')} ORDER BY created_at LIMIT 1`;
   if (!rows[0]) throw new HttpError(404, `Niche "${ref}" not found`);
   return rows[0];
 }
 
 async function checkSourceAccount(id: string | null | undefined) {
   if (!id) return;
-  const [a] = await sql`SELECT id FROM ig_accounts WHERE id = ${id}`;
+  const [a] = await sql`SELECT id FROM ig_accounts WHERE id = ${id} AND ${inWs('workspace_id')}`;
   if (!a) throw new HttpError(400, 'Source account not found');
 }
 
@@ -160,9 +163,9 @@ export async function createNiche(input: NicheInput, opts: { discover?: boolean;
   const tz = v.timezone ?? 'Asia/Qatar';
   if (v.max_followers != null && v.max_followers < (v.min_followers ?? 1000)) throw new HttpError(400, 'Max followers must be above min followers');
   const [n] = await sql<NicheRow[]>`
-    INSERT INTO competitor_niches (name, keywords, hashtags, target_count, min_followers, max_followers, scan_days, scan_hour, timezone,
+    INSERT INTO competitor_niches (workspace_id, name, keywords, hashtags, target_count, min_followers, max_followers, scan_days, scan_hour, timezone,
       posts_per_scan, outlier_threshold, min_post_age_hours, source_account_id, active, next_scan_at)
-    VALUES (${v.name}, ${keywords}, ${v.hashtags ?? []}, ${v.target_count ?? 10}, ${v.min_followers ?? 1000}, ${v.max_followers ?? null},
+    VALUES (${requireWs()}, ${v.name}, ${keywords}, ${v.hashtags ?? []}, ${v.target_count ?? 10}, ${v.min_followers ?? 1000}, ${v.max_followers ?? null},
       ${days}, ${hour}, ${tz}, ${v.posts_per_scan ?? 30}, ${v.outlier_threshold ?? 3}, ${v.min_post_age_hours ?? 24},
       ${v.source_account_id ?? null}, ${v.active ?? true}, ${nextScanTime(days, hour, tz)})
     RETURNING *`;
@@ -218,7 +221,7 @@ export async function getNicheDetail(id: string) {
       (SELECT count(*)::int FROM competitors c WHERE c.niche_id = n.id AND c.status <> 'paused') AS competitor_count,
       (SELECT count(*)::int FROM competitor_posts p WHERE p.niche_id = n.id AND p.is_outlier) AS outlier_count,
       (SELECT count(*)::int FROM competitor_posts p WHERE p.niche_id = n.id) AS post_count
-    FROM competitor_niches n LEFT JOIN ig_accounts a ON a.id = n.source_account_id WHERE n.id = ${id}`;
+    FROM competitor_niches n LEFT JOIN ig_accounts a ON a.id = n.source_account_id WHERE n.id = ${id} AND ${inWs('n.workspace_id')}`;
   if (!n) throw new HttpError(404, 'Niche not found');
   return n;
 }
@@ -226,6 +229,7 @@ export async function getNicheDetail(id: string) {
 // ---------------------------------------------------------------- competitors
 
 export async function listCompetitors(nicheId: string) {
+  await getNiche(nicheId);
   return sql`
     SELECT c.*,
       (SELECT count(*)::int FROM competitor_posts p WHERE p.competitor_id = c.id) AS post_count,
@@ -263,13 +267,14 @@ export async function addCompetitors(nicheId: string, raw: string[], source = 'm
 
 export async function updateCompetitor(id: string, patch: { status?: string }) {
   if (patch.status !== undefined && !['active', 'paused'].includes(patch.status)) throw new HttpError(400, 'status must be active or paused');
-  const [c] = await sql`UPDATE competitors SET status = coalesce(${patch.status ?? null}, status), status_message = NULL, updated_at = now() WHERE id = ${id} RETURNING *`;
+  const [c] = await sql`UPDATE competitors SET status = coalesce(${patch.status ?? null}, status), status_message = NULL, updated_at = now()
+    WHERE id = ${id} AND niche_id IN (SELECT id FROM competitor_niches WHERE ${inWs('workspace_id')}) RETURNING *`;
   if (!c) throw new HttpError(404, 'Competitor not found');
   return c;
 }
 
 export async function deleteCompetitor(id: string) {
-  const r = await sql`DELETE FROM competitors WHERE id = ${id} RETURNING id`;
+  const r = await sql`DELETE FROM competitors WHERE id = ${id} AND niche_id IN (SELECT id FROM competitor_niches WHERE ${inWs('workspace_id')}) RETURNING id`;
   if (!r.length) throw new HttpError(404, 'Competitor not found');
   return { ok: true };
 }
@@ -279,6 +284,7 @@ export async function resolveCompetitor(ref: string, nicheId?: string) {
   const rows = await sql`
     SELECT * FROM competitors WHERE (id::text = ${ref} OR lower(username) = ${u ?? ''})
       AND (${nicheId ?? null}::uuid IS NULL OR niche_id = ${nicheId ?? null}::uuid)
+      AND niche_id IN (SELECT id FROM competitor_niches WHERE ${inWs('workspace_id')})
     ORDER BY created_at LIMIT 1`;
   if (!rows[0]) throw new HttpError(404, `Competitor "${ref}" not found`);
   return rows[0];
@@ -318,6 +324,7 @@ export async function listPosts(opts: {
       AND (${!!opts.outliersOnly} = false OR p.is_outlier)
       AND (${sinceDays}::int IS NULL OR p.posted_at > now() - make_interval(days => ${sinceDays}::int))
       AND (${opts.minScore ?? null}::numeric IS NULL OR p.outlier_score >= ${opts.minScore ?? null}::numeric)
+      AND ${inWs('n.workspace_id')}
     ORDER BY ${sql.unsafe(order)}
     LIMIT ${limit}`;
 }
@@ -543,7 +550,7 @@ async function savePosts(c: { id: string; niche_id: string }, followers: number 
 /** Accounts that can call Business Discovery: Unified login (graph.facebook.com) accounts that are active */
 async function officialAccount(niche: NicheRow): Promise<IgAccountRow | null> {
   const rows = await sql<IgAccountRow[]>`
-    SELECT * FROM ig_accounts WHERE status = 'active' AND api_host = 'facebook'
+    SELECT * FROM ig_accounts WHERE status = 'active' AND api_host = 'facebook' AND workspace_id = ${niche.workspace_id}
     ORDER BY (id = ${niche.source_account_id ?? null}::uuid) DESC NULLS LAST, created_at LIMIT 1`;
   return rows[0] ?? null;
 }
@@ -642,7 +649,7 @@ export async function runDiscovery(nicheId: string, trigger = 'manual') {
     }
     let s: apify.ApifySettings;
     try {
-      s = await apify.requireApify('discovery');
+      s = await apify.requireApify('discovery', n.workspace_id);
     } catch (err) {
       if (err instanceof apify.ApifyUnavailable) {
         stats.status = 'error';
@@ -680,7 +687,7 @@ export async function runDiscovery(nicheId: string, trigger = 'manual') {
         consider(it.username ?? it.ownerUsername, 'apify_search', it.username ? apifyProfile(it) : undefined);
       }
       try {
-        s = await apify.requireApify('discovery'); // stop when the budget runs out
+        s = await apify.requireApify('discovery', n.workspace_id); // stop when the budget runs out
       } catch {
         break;
       }
@@ -689,7 +696,7 @@ export async function runDiscovery(nicheId: string, trigger = 'manual') {
     for (const tag of n.hashtags.slice(0, 5)) {
       if (cands.size >= needed * 4) break;
       try {
-        s = await apify.requireApify('discovery');
+        s = await apify.requireApify('discovery', n.workspace_id);
       } catch {
         break;
       }
@@ -730,7 +737,7 @@ export async function runDiscovery(nicheId: string, trigger = 'manual') {
     }
     if (missing.length) {
       try {
-        s = await apify.requireApify('discovery');
+        s = await apify.requireApify('discovery', n.workspace_id);
         const r = await apify.runActor(
           s,
           { directUrls: missing.map((c) => `https://www.instagram.com/${c.username}/`), resultsType: 'details', resultsLimit: 1 },
@@ -872,7 +879,7 @@ export async function runScan(nicheId: string, trigger = 'manual', onlyIds: stri
     if (fallback.length) {
       let s: apify.ApifySettings | null = null;
       try {
-        s = await apify.requireApify('scan');
+        s = await apify.requireApify('scan', n.workspace_id);
       } catch (err) {
         if (!(err instanceof apify.ApifyUnavailable)) throw err;
         const why = acc ? 'are personal accounts or not public' : 'need a Unified-login account for the official API';
@@ -911,7 +918,7 @@ export async function runScan(nicheId: string, trigger = 'manual', onlyIds: stri
         const live = [...byUser.keys()].filter((u) => seen.has(u));
         if (live.length && n.posts_per_scan > 12) {
           try {
-            s = await apify.requireApify('scan');
+            s = await apify.requireApify('scan', n.workspace_id);
             const max = live.length * n.posts_per_scan;
             const pr = await apify.runActor(s, { directUrls: live.map((u) => `https://www.instagram.com/${u}/`), resultsType: 'posts', resultsLimit: n.posts_per_scan }, { maxItems: max });
             stats.apify_runs++;
@@ -965,6 +972,7 @@ export async function listScans(nicheId?: string, limit = 20) {
   return sql`
     SELECT s.*, n.name AS niche FROM competitor_scans s JOIN competitor_niches n ON n.id = s.niche_id
     WHERE (${nicheId ?? null}::uuid IS NULL OR s.niche_id = ${nicheId ?? null}::uuid)
+      AND ${inWs('n.workspace_id')}
     ORDER BY s.started_at DESC LIMIT ${Math.min(Math.max(limit, 1), 200)}`;
 }
 

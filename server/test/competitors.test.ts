@@ -96,8 +96,8 @@ before(async () => {
   assert.ok(apiKey);
   // A Unified-login account (graph.facebook.com), which can use Business Discovery
   const { encrypt } = await import('../src/crypto.js');
-  await sql`INSERT INTO ig_accounts (ig_id, app_scoped_id, username, access_token_enc, api_host, status)
-    VALUES (${IG_ID}, ${IG_ID}, 'moneydatesclub', ${encrypt('system-user-token')}, 'facebook', 'active')`;
+  await sql`INSERT INTO ig_accounts (workspace_id, ig_id, app_scoped_id, username, access_token_enc, api_host, status)
+    VALUES ((SELECT id FROM workspaces WHERE is_main), ${IG_ID}, ${IG_ID}, 'moneydatesclub', ${encrypt('system-user-token')}, 'facebook', 'active')`;
 });
 
 after(async () => {

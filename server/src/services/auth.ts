@@ -1,12 +1,14 @@
 import { sql } from '../db.js';
 import { hashPassword, randomToken, sha256, verifyPassword } from '../crypto.js';
 import { HttpError } from '../util/errors.js';
+import { inWs, requireWs } from '../context.js';
 
 export interface UserRow {
   id: string;
   email: string;
   name: string;
   role: string;
+  workspace_id: string | null;
   password_hash: string;
   created_at: Date;
 }
@@ -14,7 +16,7 @@ export interface UserRow {
 export const SESSION_DAYS = 30;
 
 export function publicUser(u: UserRow) {
-  return { id: u.id, email: u.email, name: u.name, role: u.role, created_at: u.created_at };
+  return { id: u.id, email: u.email, name: u.name, role: u.role, workspace_id: u.workspace_id ?? null, created_at: u.created_at };
 }
 
 export async function userCount() {
@@ -31,13 +33,16 @@ function checkEmail(email: string) {
   if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Valid email required');
 }
 
-export async function createUser(email: string, password: string, name = '', role = 'owner') {
+export async function createUser(email: string, password: string, name = '', role = 'owner', workspaceId: string | null = null) {
   checkEmail(email);
   checkPassword(password);
+  if (workspaceId && role !== 'client') throw new HttpError(400, 'Workspace users have the client role');
+  if (!workspaceId && role === 'client') throw new HttpError(400, 'Client users need a workspace');
   const hash = await hashPassword(password);
   try {
     const [u] = await sql<UserRow[]>`
-      INSERT INTO users (email, name, password_hash, role) VALUES (${email.toLowerCase().trim()}, ${name}, ${hash}, ${role}) RETURNING *`;
+      INSERT INTO users (email, name, password_hash, role, workspace_id)
+      VALUES (${email.toLowerCase().trim()}, ${name.slice(0, 120)}, ${hash}, ${role}, ${workspaceId}) RETURNING *`;
     return u!;
   } catch (e: any) {
     if (e?.code === '23505') throw new HttpError(409, 'A user with that email already exists');
@@ -102,23 +107,24 @@ export async function changePassword(userId: string, current: string, next: stri
 export async function createApiKey(name: string, userId?: string) {
   const key = `iga_${randomToken(32)}`;
   const [row] = await sql`
-    INSERT INTO api_keys (name, key_hash, prefix, created_by) VALUES (${name.slice(0, 80) || 'API key'}, ${sha256(key)}, ${key.slice(0, 12)}, ${userId ?? null})
+    INSERT INTO api_keys (workspace_id, name, key_hash, prefix, created_by)
+    VALUES (${requireWs()}, ${name.slice(0, 80) || 'API key'}, ${sha256(key)}, ${key.slice(0, 12)}, ${userId ?? null})
     RETURNING id, name, prefix, created_at`;
   return { ...row, key };
 }
 
 export async function listApiKeys() {
-  return sql`SELECT id, name, prefix, last_used_at, revoked_at, created_at FROM api_keys ORDER BY created_at DESC`;
+  return sql`SELECT id, name, prefix, last_used_at, revoked_at, created_at FROM api_keys WHERE ${inWs('workspace_id')} ORDER BY created_at DESC`;
 }
 
 export async function revokeApiKey(id: string) {
-  await sql`UPDATE api_keys SET revoked_at = now() WHERE id = ${id}`;
+  await sql`UPDATE api_keys SET revoked_at = now() WHERE id = ${id} AND ${inWs('workspace_id')}`;
 }
 
-export async function verifyApiKey(key: string | undefined): Promise<{ id: string; name: string } | null> {
+export async function verifyApiKey(key: string | undefined): Promise<{ id: string; name: string; workspace_id: string } | null> {
   if (!key || !key.startsWith('iga_')) return null;
-  const rows = await sql<{ id: string; name: string }[]>`
-    UPDATE api_keys SET last_used_at = now() WHERE key_hash = ${sha256(key)} AND revoked_at IS NULL RETURNING id, name`;
+  const rows = await sql<{ id: string; name: string; workspace_id: string }[]>`
+    UPDATE api_keys SET last_used_at = now() WHERE key_hash = ${sha256(key)} AND revoked_at IS NULL RETURNING id, name, workspace_id`;
   return rows[0] ?? null;
 }
 

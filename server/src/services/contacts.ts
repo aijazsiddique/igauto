@@ -3,6 +3,7 @@ import { HttpError } from '../util/errors.js';
 import { emit } from './events.js';
 import { IgAccountRow, clientFor } from './accounts.js';
 import { logger } from '../logger.js';
+import { accountInWs, workspaceOfAccount } from '../context.js';
 
 export interface ContactRow {
   id: string;
@@ -66,7 +67,7 @@ export async function upsertContact(
 }
 
 export async function getContact(id: string): Promise<ContactRow> {
-  const rows = await sql<ContactRow[]>`SELECT * FROM contacts WHERE id = ${id}`;
+  const rows = await sql<ContactRow[]>`SELECT * FROM contacts WHERE id = ${id} AND ${accountInWs('account_id')}`;
   if (!rows[0]) throw new HttpError(404, 'Contact not found');
   return rows[0];
 }
@@ -100,16 +101,17 @@ export async function contactTags(contactId: string): Promise<{ id: string; name
   return sql`SELECT t.id, t.name, t.color FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.contact_id = ${contactId} ORDER BY t.name`;
 }
 
-export async function ensureTag(name: string): Promise<string> {
+export async function ensureTag(name: string, workspaceId: string): Promise<string> {
   const clean = name.trim().slice(0, 64);
   if (!clean) throw new HttpError(400, 'Tag name required');
   const rows = await sql<{ id: string }[]>`
-    INSERT INTO tags (name) VALUES (${clean}) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id`;
+    INSERT INTO tags (workspace_id, name) VALUES (${workspaceId}, ${clean})
+    ON CONFLICT (workspace_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`;
   return rows[0]!.id;
 }
 
 export async function addTag(contact: Pick<ContactRow, 'id' | 'account_id'>, tagName: string) {
-  const tagId = await ensureTag(tagName);
+  const tagId = await ensureTag(tagName, await workspaceOfAccount(contact.account_id));
   const r = await sql`INSERT INTO contact_tags (contact_id, tag_id) VALUES (${contact.id}, ${tagId}) ON CONFLICT DO NOTHING RETURNING 1`;
   if (r.length) await emit({ type: 'contact.tag_added', accountId: contact.account_id, contactId: contact.id, data: { tag: tagName } });
 }
@@ -117,7 +119,8 @@ export async function addTag(contact: Pick<ContactRow, 'id' | 'account_id'>, tag
 export async function removeTag(contact: Pick<ContactRow, 'id' | 'account_id'>, tagName: string) {
   const r = await sql`
     DELETE FROM contact_tags WHERE contact_id = ${contact.id}
-      AND tag_id = (SELECT id FROM tags WHERE name = ${tagName.trim()}) RETURNING 1`;
+      AND tag_id IN (SELECT id FROM tags WHERE name = ${tagName.trim()}
+        AND workspace_id = (SELECT workspace_id FROM ig_accounts WHERE id = ${contact.account_id})) RETURNING 1`;
   if (r.length) await emit({ type: 'contact.tag_removed', accountId: contact.account_id, contactId: contact.id, data: { tag: tagName } });
 }
 
@@ -148,6 +151,7 @@ export async function listContacts(f: ContactFilter) {
   const search = f.search ? `%${f.search.toLowerCase()}%` : null;
   const where = sql`
     WHERE (${f.accountId ?? null}::uuid IS NULL OR c.account_id = ${f.accountId ?? null}::uuid)
+      AND ${accountInWs('c.account_id')}
       AND (${search}::text IS NULL OR lower(coalesce(c.username,'')) LIKE ${search} OR lower(coalesce(c.name,'')) LIKE ${search})
       AND (${f.tag ?? null}::text IS NULL OR EXISTS (SELECT 1 FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.contact_id = c.id AND t.name = ${f.tag ?? null}))
       AND (${!!f.inWindowOnly} = false OR c.last_inbound_at > now() - interval '24 hours')`;
@@ -196,5 +200,6 @@ export async function updateContact(
 }
 
 export async function deleteContact(id: string) {
+  await getContact(id);
   await sql`DELETE FROM contacts WHERE id = ${id}`;
 }

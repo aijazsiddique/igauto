@@ -8,6 +8,8 @@ import { IgAccountRow, getAccount } from './accounts.js';
 import { ContactRow, addTag, contactTags, getContact, inWindow, refreshProfile, removeTag, setField } from './contacts.js';
 import { MessageData, OutsideWindowError, contactVars, interpolate, sendMessageData } from './messaging.js';
 import { emit } from './events.js';
+import { inWs, requireWs } from '../context.js';
+import { checkoutMessage } from './sales.js';
 
 // ---------- Schema ----------
 
@@ -94,6 +96,16 @@ export const nodeSchema = z.discriminatedUnion('type', [
       save_to_field: z.string().regex(/^[a-zA-Z0-9_]{1,64}$/).optional(),
     }),
   }),
+  z.object({
+    id: z.string(),
+    type: z.literal('checkout'),
+    position: z.any().optional(),
+    data: z.object({
+      product_id: z.union([z.string().uuid(), z.literal('')]).optional(),
+      text: z.string().max(1000).optional(),
+      button_title: z.string().max(40).optional(),
+    }),
+  }),
   z.object({ id: z.string(), type: z.literal('end'), position: z.any().optional(), data: z.object({}).passthrough().optional() }),
 ]);
 
@@ -111,6 +123,7 @@ export type FlowGraph = z.infer<typeof graphSchema>;
 
 export interface FlowRow {
   id: string;
+  workspace_id: string;
   account_id: string | null;
   name: string;
   description: string;
@@ -150,20 +163,41 @@ export async function listFlows(accountId?: string) {
       (SELECT count(*)::int FROM automations a WHERE a.flow_id = f.id) AS automations
     FROM flows f
     WHERE (${accountId ?? null}::uuid IS NULL OR f.account_id IS NULL OR f.account_id = ${accountId ?? null}::uuid)
+      AND ${inWs('f.workspace_id')}
     ORDER BY f.updated_at DESC`;
 }
 
 export async function getFlow(id: string): Promise<FlowRow> {
-  const rows = await sql<FlowRow[]>`SELECT * FROM flows WHERE id = ${id}`;
+  const rows = await sql<FlowRow[]>`SELECT * FROM flows WHERE id = ${id} AND ${inWs('workspace_id')}`;
   if (!rows[0]) throw new HttpError(404, 'Flow not found');
   return rows[0];
 }
 
+/** Goto steps, checkout steps and the flow's account must point at things in the same workspace. */
+async function checkFlowRefs(graph: FlowGraph, accountId: string | null | undefined, workspaceId: string) {
+  if (accountId) {
+    const a = await sql`SELECT 1 FROM ig_accounts WHERE id = ${accountId} AND workspace_id = ${workspaceId}`;
+    if (!a.length) throw new HttpError(404, 'Account not found');
+  }
+  for (const n of graph.nodes) {
+    if (n.type === 'goto' && n.data.flow_id) {
+      const f = await sql`SELECT 1 FROM flows WHERE id = ${n.data.flow_id} AND workspace_id = ${workspaceId}`;
+      if (!f.length) throw new HttpError(400, `Step "${n.id}" goes to a flow that does not exist`);
+    }
+    if (n.type === 'checkout' && n.data.product_id) {
+      const p = await sql`SELECT 1 FROM products WHERE id = ${n.data.product_id} AND workspace_id = ${workspaceId}`;
+      if (!p.length) throw new HttpError(400, `Step "${n.id}" uses a product that does not exist`);
+    }
+  }
+}
+
 export async function createFlow(input: { name: string; description?: string; account_id?: string | null; graph?: unknown }) {
   const { graph, startNodeId } = validateGraph(input.graph ?? defaultGraph());
+  const ws = requireWs();
+  await checkFlowRefs(graph, input.account_id, ws);
   const [row] = await sql<FlowRow[]>`
-    INSERT INTO flows (account_id, name, description, graph, start_node_id)
-    VALUES (${input.account_id ?? null}, ${input.name}, ${input.description ?? ''}, ${sql.json(graph as any)}, ${startNodeId})
+    INSERT INTO flows (workspace_id, account_id, name, description, graph, start_node_id)
+    VALUES (${ws}, ${input.account_id ?? null}, ${input.name}, ${input.description ?? ''}, ${sql.json(graph as any)}, ${startNodeId})
     RETURNING *`;
   return row!;
 }
@@ -173,6 +207,7 @@ export async function updateFlow(id: string, input: { name?: string; description
   let graph = cur.graph;
   let startNodeId = cur.start_node_id;
   if (input.graph !== undefined) ({ graph, startNodeId } = validateGraph(input.graph));
+  await checkFlowRefs(graph, input.account_id === undefined ? cur.account_id : input.account_id, cur.workspace_id);
   const [row] = await sql<FlowRow[]>`
     UPDATE flows SET name = ${input.name ?? cur.name}, description = ${input.description ?? cur.description},
       account_id = ${input.account_id === undefined ? cur.account_id : input.account_id},
@@ -182,6 +217,7 @@ export async function updateFlow(id: string, input: { name?: string; description
 }
 
 export async function deleteFlow(id: string) {
+  await getFlow(id);
   await sql`DELETE FROM flows WHERE id = ${id}`;
 }
 
@@ -258,6 +294,7 @@ export async function startFlow(
   ctx: { automationId?: string | null; commentId?: string; trigger?: string; startNodeId?: string } = {},
 ): Promise<string> {
   const flow = await getFlow(flowId);
+  if (flow.workspace_id !== account.workspace_id) throw new HttpError(404, 'Flow not found');
   const start = ctx.startNodeId ?? flow.start_node_id;
   if (!start) throw new HttpError(400, 'Flow has no nodes');
   // cancel previous runs of this contact that wait for input, to avoid ambiguity
@@ -387,6 +424,15 @@ export async function executeRun(runId: string): Promise<void> {
           await finish();
           await startFlow(node.data.flow_id!, account, contact, { automationId: run.automation_id, trigger: 'goto', commentId: ctx.private_reply_used ? undefined : ctx.comment_id });
           return;
+        }
+
+        case 'checkout': {
+          const productId = node.data.product_id;
+          if (!productId) { current = nextTarget(graph, node.id, 'next'); break; } // not set up yet: skip
+          const md = await checkoutMessage(account, contact, productId, { text: node.data.text, buttonTitle: node.data.button_title, flowId: flow.id });
+          await sendFromFlow(account, contact, flow.id, node.id, md, ctx);
+          current = nextTarget(graph, node.id, 'next');
+          break;
         }
 
         case 'webhook': {
@@ -583,7 +629,7 @@ export async function handleFlowPayload(account: IgAccountRow, contact: ContactR
   const p = parsePayload(payload);
   if (!p) return false;
   const flow = await getFlow(p.flowId).catch(() => null);
-  if (!flow) return true; // stale button; ignore
+  if (!flow || flow.workspace_id !== account.workspace_id) return true; // stale or foreign button; ignore
   await emit({ type: 'flow.button_clicked', accountId: account.id, contactId: contact.id, flowId: flow.id, data: { node_id: p.nodeId, handle: p.handle, title } });
   const target = nextTarget(flow.graph, p.nodeId, p.handle);
   // Reuse the run that is waiting on this flow, if any
@@ -672,10 +718,12 @@ export async function listRuns(opts: { flowId?: string; contactId?: string; limi
     FROM flow_runs r JOIN flows f ON f.id = r.flow_id JOIN contacts c ON c.id = r.contact_id
     WHERE (${opts.flowId ?? null}::uuid IS NULL OR r.flow_id = ${opts.flowId ?? null}::uuid)
       AND (${opts.contactId ?? null}::uuid IS NULL OR r.contact_id = ${opts.contactId ?? null}::uuid)
+      AND ${inWs('f.workspace_id')}
     ORDER BY r.created_at DESC LIMIT ${Math.min(opts.limit ?? 50, 200)}`;
 }
 
 export async function flowStats(flowId: string) {
+  await getFlow(flowId);
   const [s] = await sql`
     SELECT
       count(*)::int AS runs,

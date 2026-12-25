@@ -5,8 +5,9 @@ import { logger } from '../logger.js';
 import { IgAccountRow, clientFor, getAccount, handleGraphError } from './accounts.js';
 import { ContactRow, addTag } from './contacts.js';
 import { MessageData, contactVars, interpolate, sendMessageData } from './messaging.js';
-import { messageDataSchema, startFlow } from './flows.js';
+import { getFlow, messageDataSchema, startFlow } from './flows.js';
 import { emit } from './events.js';
+import { inWs, requireWs } from '../context.js';
 
 export const TRIGGER_TYPES = [
   'comment',
@@ -60,6 +61,7 @@ export type AutomationConfig = z.infer<typeof automationConfigSchema>;
 
 export interface AutomationRow {
   id: string;
+  workspace_id: string;
   account_id: string | null;
   name: string;
   trigger_type: TriggerType;
@@ -70,6 +72,12 @@ export interface AutomationRow {
   triggered_count: number;
   last_triggered_at: Date | null;
   created_at: Date;
+}
+
+/** Account and flow must belong to the same workspace as the automation. */
+async function checkRefs(i: { account_id?: string | null; flow_id?: string | null }) {
+  if (i.account_id) await getAccount(i.account_id);
+  if (i.flow_id) await getFlow(i.flow_id);
 }
 
 function checkSemantics(input: { trigger_type: string; config: AutomationConfig; flow_id?: string | null }) {
@@ -88,11 +96,12 @@ export async function listAutomations(accountId?: string) {
   return sql<AutomationRow[]>`
     SELECT a.*, f.name AS flow_name FROM automations a LEFT JOIN flows f ON f.id = a.flow_id
     WHERE (${accountId ?? null}::uuid IS NULL OR a.account_id IS NULL OR a.account_id = ${accountId ?? null}::uuid)
+      AND ${inWs('a.workspace_id')}
     ORDER BY a.created_at DESC`;
 }
 
 export async function getAutomation(id: string): Promise<AutomationRow> {
-  const rows = await sql<AutomationRow[]>`SELECT * FROM automations WHERE id = ${id}`;
+  const rows = await sql<AutomationRow[]>`SELECT * FROM automations WHERE id = ${id} AND ${inWs('workspace_id')}`;
   if (!rows[0]) throw new HttpError(404, 'Automation not found');
   return rows[0];
 }
@@ -102,11 +111,12 @@ export async function createAutomation(raw: unknown) {
   if (!parsed.success) throw new HttpError(400, 'Invalid automation', parsed.error.issues.slice(0, 10));
   const i = parsed.data;
   checkSemantics(i);
+  await checkRefs(i);
   const [row] = await sql<AutomationRow[]>`
-    INSERT INTO automations (account_id, name, trigger_type, active, priority, config, flow_id)
-    VALUES (${i.account_id ?? null}, ${i.name}, ${i.trigger_type}, ${i.active ?? true}, ${i.priority ?? 0}, ${sql.json(i.config as any)}, ${i.flow_id ?? null})
+    INSERT INTO automations (workspace_id, account_id, name, trigger_type, active, priority, config, flow_id)
+    VALUES (${requireWs()}, ${i.account_id ?? null}, ${i.name}, ${i.trigger_type}, ${i.active ?? true}, ${i.priority ?? 0}, ${sql.json(i.config as any)}, ${i.flow_id ?? null})
     RETURNING *`;
-  if (i.trigger_type === 'ice_breaker') await syncIceBreakers(row!.account_id).catch(() => {});
+  if (i.trigger_type === 'ice_breaker') await syncIceBreakers(row!.account_id, row!.workspace_id).catch(() => {});
   return row!;
 }
 
@@ -125,14 +135,15 @@ export async function updateAutomation(id: string, raw: unknown) {
   if (!parsed.success) throw new HttpError(400, 'Invalid automation', parsed.error.issues.slice(0, 10));
   const i = parsed.data;
   checkSemantics(i);
+  await checkRefs(i);
   const [row] = await sql<AutomationRow[]>`
     UPDATE automations SET account_id = ${i.account_id ?? null}, name = ${i.name}, trigger_type = ${i.trigger_type},
       active = ${i.active ?? true}, priority = ${i.priority ?? 0}, config = ${sql.json(i.config as any)},
       flow_id = ${i.flow_id ?? null}, updated_at = now()
     WHERE id = ${id} RETURNING *`;
   if (i.trigger_type === 'ice_breaker' || cur.trigger_type === 'ice_breaker') {
-    await syncIceBreakers(row!.account_id).catch(() => {});
-    if (cur.account_id !== row!.account_id) await syncIceBreakers(cur.account_id).catch(() => {});
+    await syncIceBreakers(row!.account_id, row!.workspace_id).catch(() => {});
+    if (cur.account_id !== row!.account_id) await syncIceBreakers(cur.account_id, cur.workspace_id).catch(() => {});
   }
   return row!;
 }
@@ -140,16 +151,18 @@ export async function updateAutomation(id: string, raw: unknown) {
 export async function deleteAutomation(id: string) {
   const cur = await getAutomation(id);
   await sql`DELETE FROM automations WHERE id = ${id}`;
-  if (cur.trigger_type === 'ice_breaker') await syncIceBreakers(cur.account_id).catch(() => {});
+  if (cur.trigger_type === 'ice_breaker') await syncIceBreakers(cur.account_id, cur.workspace_id).catch(() => {});
 }
 
-/** Push ice breaker automations of an account (or all accounts when null) to Instagram (max 4). */
-export async function syncIceBreakers(accountId: string | null) {
-  const accounts = accountId ? [await getAccount(accountId)] : await sql<IgAccountRow[]>`SELECT * FROM ig_accounts WHERE status = 'active'`;
+/** Push ice breaker automations of an account (or all accounts of the workspace when null) to Instagram (max 4). */
+export async function syncIceBreakers(accountId: string | null, workspaceId?: string) {
+  const accounts = accountId
+    ? [await getAccount(accountId)]
+    : await sql<IgAccountRow[]>`SELECT * FROM ig_accounts WHERE status = 'active' AND workspace_id = ${workspaceId ?? requireWs()}`;
   for (const a of accounts) {
     const autos = await sql<AutomationRow[]>`
       SELECT * FROM automations WHERE trigger_type = 'ice_breaker' AND active
-        AND (account_id IS NULL OR account_id = ${a.id}) ORDER BY priority DESC, created_at LIMIT 4`;
+        AND (account_id = ${a.id} OR (account_id IS NULL AND workspace_id = ${a.workspace_id})) ORDER BY priority DESC, created_at LIMIT 4`;
     const client = clientFor(a);
     try {
       if (autos.length) await client.setIceBreakers(autos.map((x) => ({ question: x.config.question!, payload: `IB|${x.id}` })));
@@ -187,10 +200,11 @@ export function keywordMatch(text: string, keywords: string[] = [], match: Autom
   });
 }
 
-export async function candidateAutomations(accountId: string, types: TriggerType[]): Promise<AutomationRow[]> {
+export async function candidateAutomations(account: Pick<IgAccountRow, 'id' | 'workspace_id'>, types: TriggerType[]): Promise<AutomationRow[]> {
   return sql<AutomationRow[]>`
     SELECT * FROM automations
-    WHERE active AND trigger_type = ANY(${types}) AND (account_id IS NULL OR account_id = ${accountId})
+    WHERE active AND trigger_type = ANY(${types})
+      AND (account_id = ${account.id} OR (account_id IS NULL AND workspace_id = ${account.workspace_id}))
     ORDER BY priority DESC, (account_id IS NULL) ASC, created_at ASC`;
 }
 
@@ -241,7 +255,7 @@ export async function handleCommentAutomations(
   comment: { id: string; text: string; mediaId?: string; parentId?: string; live?: boolean },
 ): Promise<string | null> {
   const types: TriggerType[] = comment.live ? ['live_comment'] : ['comment'];
-  const autos = await candidateAutomations(account.id, types);
+  const autos = await candidateAutomations(account, types);
   for (const a of autos) {
     const c = a.config;
     if (c.media_mode === 'specific' && !(c.media_ids ?? []).includes(comment.mediaId ?? '')) continue;
@@ -272,6 +286,7 @@ export async function handleCommentAutomations(
 }
 
 export async function automationStats(id: string) {
+  await getAutomation(id);
   const [s] = await sql`
     SELECT
       count(*) FILTER (WHERE type = 'automation.triggered')::int AS triggered,

@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import { sql } from '../db.js';
 import { HttpError } from '../util/errors.js';
+import { accountInWs } from '../context.js';
 import { config } from '../config.js';
 import { enqueue, registerJob } from '../jobs.js';
 import { getAccount } from './accounts.js';
 import { getContact, inWindow } from './contacts.js';
 import { MessageData, sendMessageData } from './messaging.js';
-import { messageDataSchema, startFlow } from './flows.js';
+import { getFlow, messageDataSchema, startFlow } from './flows.js';
 
 export const segmentSchema = z
   .object({
@@ -59,11 +60,12 @@ export async function listBroadcasts(accountId?: string) {
     SELECT b.*, a.username AS account_username, f.name AS flow_name
     FROM broadcasts b JOIN ig_accounts a ON a.id = b.account_id LEFT JOIN flows f ON f.id = b.flow_id
     WHERE (${accountId ?? null}::uuid IS NULL OR b.account_id = ${accountId ?? null}::uuid)
+      AND ${accountInWs('b.account_id')}
     ORDER BY b.created_at DESC LIMIT 200`;
 }
 
 export async function getBroadcast(id: string) {
-  const [b] = await sql`SELECT * FROM broadcasts WHERE id = ${id}`;
+  const [b] = await sql`SELECT * FROM broadcasts WHERE id = ${id} AND ${accountInWs('account_id')}`;
   if (!b) throw new HttpError(404, 'Broadcast not found');
   return b;
 }
@@ -74,6 +76,7 @@ export async function createBroadcast(raw: unknown, sendNow = false) {
   const i = p.data;
   if (!i.flow_id && !i.message) throw new HttpError(400, 'Choose a flow or write a message');
   await getAccount(i.account_id);
+  if (i.flow_id) await getFlow(i.flow_id);
   const status = sendNow ? 'sending' : i.scheduled_at ? 'scheduled' : 'draft';
   const [b] = await sql`
     INSERT INTO broadcasts (account_id, name, flow_id, message, segment, status, scheduled_at)
@@ -94,11 +97,13 @@ export async function sendBroadcast(id: string) {
 }
 
 export async function cancelBroadcast(id: string) {
+  await getBroadcast(id);
   await sql`UPDATE broadcasts SET status = 'cancelled', updated_at = now() WHERE id = ${id} AND status IN ('draft','scheduled','sending')`;
   return getBroadcast(id);
 }
 
 export async function deleteBroadcast(id: string) {
+  await getBroadcast(id);
   await sql`DELETE FROM broadcasts WHERE id = ${id}`;
 }
 
