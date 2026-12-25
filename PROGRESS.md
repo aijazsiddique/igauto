@@ -42,3 +42,11 @@ Dev: `npm run dev:server` + `npm run dev:web`.
 - Live check on the test copy (official API only): @natgeo, @money_lied, @salarysplit, @twomoves.money read through
   Business Discovery, 105 posts, 17 outliers, view_count supported.
 - Apify path tested with a fake Apify server only; needs Aijaz's Apify token in Settings for a live run.
+
+## Workspaces, AI providers, AI DM assistant, Reel scripts, sales, giveaways (2026-12-25)
+- Aijaz's rule: everything goes to https://igauto-test.aijaz.cloud first; production only after he tests it and says go.
+- Migrations 004 (workspaces; existing data moves into workspace "Main") and 005 (AI, scripts, sales, giveaways).
+- Scoping: server/src/context.ts (AsyncLocalStorage). API sets it from the user / `X-Workspace` header; MCP from the API key.
+- Tests: 49/49 (`npm test`), incl. server/test/features.test.ts with a fake AI server (server/test/mock-ai.ts).
+- Real Chromium pass on a local copy (fake Instagram + fake AI): every new screen and the 18 old ones, phone layout, client login isolation. One bug found and fixed (client Settings rendered before account info loaded).
+- Needs for a live test: Aijaz's AI key(s), a Stripe test-mode payment link + webhook secret, tester Instagram accounts.

@@ -18,8 +18,14 @@ It uses only Meta's official **Instagram API with Instagram Login** (graph.insta
 - **Comments**: live feed from webhooks, browse by post, reply, hide/unhide, delete.
 - **Analytics**: messages, comments, triggers, clicks, new contacts per day, top automations, plus Instagram account insights (reach, views, profile views, interactions, follower growth).
 - **Outgoing webhooks** (n8n, Make, Zapier…) for message/comment/contact/flow/post events, HMAC-signed.
-- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 50 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, competitor tracker, plus `get_flow_guide` documentation.
+- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 65 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, competitor tracker, AI assistant, Reel scripts, sales, giveaways, plus `get_flow_guide` documentation.
 - **Competitor outlier tracker** (Competitors page): pick a niche and how many competitor pages to track. igauto finds pages (Apify) or uses usernames you add, reads their latest posts on the days and hour you choose, and flags outlier posts: views (Reels/videos) or likes + comments at least N times (default 3) that page's median. Every post is saved with caption, hashtags, mentions, counts, permalink and media links.
+- **Client workspaces** (Settings → Workspaces): each client gets their own Instagram accounts, contacts, automations, flows, AI assistant, products, payment secrets and API keys. Client logins see only their workspace; the owner switches between workspaces in the sidebar. Apify use can be allowed per workspace. The Meta app is shared.
+- **AI providers** (Settings → AI providers): OpenAI, OpenRouter, Anthropic (Claude), and any OpenAI-compatible or Anthropic-compatible API with your own base URL. Keys are encrypted; you pick the model per provider (model list loaded from the provider). A Test button checks the key and model. Usage is counted per provider.
+- **AI DM assistant** (AI assistant page): answers DMs from your instructions and product/FAQ notes, one assistant per account or one for all. Hands the chat to a human on request words, when it doesn't know, or after a daily reply cap: sends a hand-off message, tags the person (default `needs-human`) and pauses itself for that person. Replies only inside the 24h window, never while a flow is waiting for an answer, and after a short delay so several messages get one answer. Test chat on the page sends nothing.
+- **Reel scripts** (Reel scripts page, or "Write Reel script" on any competitor post): AI turns an outlier post into hooks, a timed beat-by-beat Reel script, caption, hashtags and call to action for your account, using the account's brand notes. Edit, rewrite, and track status (ready, planned, posted, archived).
+- **Sales in DMs** (Sales page): products with a checkout link and download link. A sales automation (comment or DM keyword → ask email → send a personal checkout link) or a **Checkout** step in any flow. When the payment provider's webhook says paid, igauto marks the order paid, tags the buyer, saves their email and sends the download (or starts a flow). Webhooks: Stripe (signed), Lemon Squeezy (signed), Gumroad (secret URL), or any provider with an HMAC header. Orders list with mark paid, resend and cancel.
+- **Giveaway picker** (Giveaways page): reads all comments on a post, applies rules (minimum mentions, keyword, one entry per person, exclude your own accounts, exclude listed users, must follow when Instagram shows it), draws winners and backups with a secure shuffle, saves a SHA-256 proof of the eligible list, CSV export, and optional winner message (public reply and/or private reply within 7 days).
 - Logs of incoming webhooks and background jobs, daily cleanup, Postgres-backed job queue with retries.
 
 ## Instagram rules the app follows
@@ -88,6 +94,18 @@ MCP tools: `list_competitor_niches`, `create_competitor_niche`, `update_competit
 
 Test copy: `deploy/staging-deployer-compose.yml` + `deploy/staging-deploy.sh` build a separate copy at
 https://igauto-test.aijaz.cloud with its own database and the production configuration copied once.
+
+## AI, sales and giveaways: setup notes
+
+- **AI provider**: Settings → AI providers → Add. Kinds: OpenAI, OpenRouter, Anthropic, OpenAI-compatible (base URL like `https://host/v1`), Anthropic-compatible (base URL like `https://host`). Pick a model and press Test.
+- **AI assistant**: AI assistant page → pick the account (or all accounts), provider, write instructions and knowledge (products, prices, FAQ), set hand-off words, test in the chat box, then turn it on. Automations and flows still run first; the assistant answers DMs that nothing else answered.
+- **Payments**: Sales → Payment setup shows one webhook URL per provider. Stripe: add the URL as a webhook endpoint for `checkout.session.completed` and paste its signing secret (`whsec_…`). Lemon Squeezy: add the URL with event `order_created` and paste the signing secret. Gumroad: paste the URL as the Ping URL. Other providers: send JSON with `ref`, `email`, `amount`, `currency`, `order_id`, `status` and header `X-Igauto-Signature: sha256=<HMAC of the body>`.
+- Personal checkout links carry a reference (`client_reference_id` for Stripe Payment Links, `checkout[custom][igauto_ref]` for Lemon Squeezy, `igauto_ref` otherwise) so the payment is matched to the person. Without it, igauto matches by the email the buyer typed.
+- **Giveaways**: the follow check only works for people who have messaged your account (Instagram's rule); choose whether unknown follow status counts as eligible.
+
+MCP tools: `list_ai_providers`, `get_ai_assistant`, `save_ai_assistant`, `test_ai_assistant`, `generate_reel_script`,
+`list_reel_scripts`, `update_reel_script`, `list_products`, `create_product`, `create_sales_automation`, `list_orders`,
+`get_sales_summary`, `create_giveaway`, `draw_giveaway`, `list_giveaways`. An API key only reaches its own workspace.
 
 ## Development
 
