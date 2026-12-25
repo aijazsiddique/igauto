@@ -34,12 +34,16 @@ export interface MockGraph {
     bdCalls: number;
     /** Business Discovery rejects the view_count field */
     bdRejectViewCount?: boolean;
+    /** comments per media id (paged 50 at a time); media without an entry get one sample comment */
+    comments: Record<string, any[]>;
+    /** user ids whose profile can't be read (never messaged the account) */
+    noConsent: Record<string, boolean>;
   };
 }
 
 export async function startMockGraph(port = 0): Promise<MockGraph> {
   const calls: MockCall[] = [];
-  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'demo_shop', followers: {}, containerStatus: 'FINISHED', msgCounter: 0, bd: {}, bdCalls: 0 };
+  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'demo_shop', followers: {}, containerStatus: 'FINISHED', msgCounter: 0, bd: {}, bdCalls: 0, comments: {}, noConsent: {} };
 
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url ?? '/', 'http://localhost');
@@ -129,7 +133,15 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
     if (parts[1] === 'media' && req.method === 'POST') return json(200, { id: `container_${calls.length}` });
     if (parts[1] === 'media_publish') return json(200, { id: `published_${calls.length}` });
     if (parts[1] === 'content_publishing_limit') return json(200, { data: [{ quota_usage: 1, config: { quota_total: 100, quota_duration: 86400 } }] });
-    if (parts[1] === 'comments') return json(200, { data: [{ id: 'c1', text: 'LINK please', username: 'fan1', timestamp: '2026-12-22T11:00:00+0000' }] });
+    if (parts[1] === 'comments') {
+      const list = state.comments[parts[0]!];
+      if (!list) return json(200, { data: [{ id: 'c1', text: 'LINK please', username: 'fan1', timestamp: '2026-12-22T11:00:00+0000' }] });
+      const lim = Math.min(Number(query.limit ?? 25), 50);
+      const after = Number(query.after ?? 0);
+      const slice = list.slice(after, after + lim);
+      const more = after + lim < list.length;
+      return json(200, { data: slice, paging: more ? { cursors: { after: String(after + lim) }, next: `${u.origin}${u.pathname}?after=${after + lim}` } : { cursors: {} } });
+    }
     if (parts[1] === 'insights') {
       if (query.metric === 'follower_count') return json(200, { data: [{ name: 'follower_count', values: [{ value: 5, end_time: '2026-12-22T08:00:00+0000' }, { value: 7, end_time: '2026-12-23T08:00:00+0000' }] }] });
       return json(200, { data: [{ name: query.metric, total_value: { value: 100 }, values: [{ value: 42 }] }] });
@@ -166,6 +178,9 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
       const id = parts[0]!;
       if (id.startsWith('container_')) return json(200, { status_code: state.containerStatus, status: state.containerStatus });
       if (id.startsWith('published_')) return json(200, { id, permalink: `https://instagram.com/p/${id}` });
+      if (id.startsWith('media_')) return json(200, { id, caption: `Giveaway post ${id} - comment and tag a friend`, media_type: 'IMAGE', media_product_type: 'FEED', permalink: `https://instagram.com/p/${id}`, timestamp: '2026-12-20T10:00:00+0000', comments_count: 3, like_count: 10 });
+      if (id.startsWith('missing_')) return json(400, { error: { message: 'Object does not exist', code: 100, error_subcode: 33 } });
+      if (state.noConsent[id]) return json(400, { error: { message: 'User consent is required to access user profile', code: 230 } });
       // user profile
       return json(200, { name: `User ${id}`, username: `user_${id}`, profile_pic: 'https://example.com/u.jpg', follower_count: 10, is_user_follow_business: !!state.followers[id], is_business_follow_user: false });
     }
