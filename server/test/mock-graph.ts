@@ -43,6 +43,8 @@ export interface MockGraph {
 
 export async function startMockGraph(port = 0): Promise<MockGraph> {
   const calls: MockCall[] = [];
+  /** container and published media ids that carry the AI info label */
+  const aiLabelled = new Set<string>();
   const state: MockGraph['state'] = { igId: '17841400000000001', username: 'demo_shop', followers: {}, containerStatus: 'FINISHED', msgCounter: 0, bd: {}, bdCalls: 0, comments: {}, noConsent: {} };
 
   const server = http.createServer(async (req, res) => {
@@ -130,8 +132,20 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
         { id: 'media_2', caption: '50/50 vs split by income', media_type: 'VIDEO', media_product_type: 'REELS', thumbnail_url: 'https://picsum.photos/401', permalink: 'https://instagram.com/reel/2', timestamp: '2026-12-22T10:00:00+0000', comments_count: 8, like_count: 40 },
       ] });
     }
-    if (parts[1] === 'media' && req.method === 'POST') return json(200, { id: `container_${calls.length}` });
-    if (parts[1] === 'media_publish') return json(200, { id: `published_${calls.length}` });
+    if (parts[1] === 'media' && req.method === 'POST') {
+      // Like Meta: the AI label is not allowed on carousel children
+      if (query.is_ai_generated === 'true' && query.is_carousel_item === 'true') {
+        return json(400, { error: { message: 'Invalid parameter: is_ai_generated is not supported for carousel items', code: 100 } });
+      }
+      const cid = `container_${calls.length}`;
+      if (query.is_ai_generated === 'true') aiLabelled.add(cid);
+      return json(200, { id: cid });
+    }
+    if (parts[1] === 'media_publish') {
+      const pid = `published_${calls.length}`;
+      if (aiLabelled.has(String(query.creation_id))) aiLabelled.add(pid);
+      return json(200, { id: pid });
+    }
     if (parts[1] === 'content_publishing_limit') return json(200, { data: [{ quota_usage: 1, config: { quota_total: 100, quota_duration: 86400 } }] });
     if (parts[1] === 'comments') {
       const list = state.comments[parts[0]!];
@@ -177,7 +191,10 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
     if (parts.length === 1 && req.method === 'GET') {
       const id = parts[0]!;
       if (id.startsWith('container_')) return json(200, { status_code: state.containerStatus, status: state.containerStatus });
-      if (id.startsWith('published_')) return json(200, { id, permalink: `https://instagram.com/p/${id}` });
+      if (id.startsWith('published_')) {
+        if (String(query.fields ?? '') === 'is_ai_generated') return json(200, { id, is_ai_generated: aiLabelled.has(id) });
+        return json(200, { id, permalink: `https://instagram.com/p/${id}` });
+      }
       if (id.startsWith('media_')) return json(200, { id, caption: `Giveaway post ${id} - comment and tag a friend`, media_type: 'IMAGE', media_product_type: 'FEED', permalink: `https://instagram.com/p/${id}`, timestamp: '2026-12-20T10:00:00+0000', comments_count: 3, like_count: 10 });
       if (id.startsWith('missing_')) return json(400, { error: { message: 'Object does not exist', code: 100, error_subcode: 33 } });
       if (state.noConsent[id]) return json(400, { error: { message: 'User consent is required to access user profile', code: 230 } });
@@ -197,6 +214,7 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
     state,
     reset() {
       calls.length = 0;
+      aiLabelled.clear();
     },
     close: () => new Promise((r) => server.close(() => r())),
   };

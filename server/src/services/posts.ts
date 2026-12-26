@@ -15,6 +15,8 @@ export const postInputSchema = z.object({
   media_urls: z.array(z.string().url()).min(1).max(10),
   caption: z.string().max(2200).default(''),
   share_to_feed: z.boolean().default(true),
+  /** Instagram's "AI info" label (self-disclosure that the post was made or edited with AI) */
+  is_ai_generated: z.boolean().default(false),
   scheduled_at: z.string().datetime({ offset: true }).optional(),
 });
 
@@ -35,8 +37,8 @@ export async function createPost(raw: unknown) {
   await getAccount(i.account_id);
   const when = i.scheduled_at ? new Date(i.scheduled_at) : new Date();
   const [row] = await sql`
-    INSERT INTO scheduled_posts (account_id, post_type, media_urls, caption, share_to_feed, scheduled_at)
-    VALUES (${i.account_id}, ${i.post_type}, ${i.media_urls}, ${i.caption}, ${i.share_to_feed}, ${when})
+    INSERT INTO scheduled_posts (account_id, post_type, media_urls, caption, share_to_feed, is_ai_generated, scheduled_at)
+    VALUES (${i.account_id}, ${i.post_type}, ${i.media_urls}, ${i.caption}, ${i.share_to_feed}, ${i.is_ai_generated}, ${when})
     RETURNING *`;
   await enqueue('post.publish', { postId: row!.id }, { runAt: when, maxAttempts: 3, dedupeKey: `post:${row!.id}` });
   return row!;
@@ -66,18 +68,20 @@ registerJob('post.publish', async ({ postId }, job) => {
     let containerId: string = post.container_id;
     if (!containerId) {
       const caption = post.caption || undefined;
+      // AI info label: set on the post's own container only (Meta rejects it on carousel children).
+      const ai = post.is_ai_generated ? { is_ai_generated: true } : {};
       switch (post.post_type) {
         case 'image':
-          containerId = (await client.createContainer({ image_url: post.media_urls[0], caption })).id;
+          containerId = (await client.createContainer({ image_url: post.media_urls[0], caption, ...ai })).id;
           break;
         case 'reel':
-          containerId = (await client.createContainer({ media_type: 'REELS', video_url: post.media_urls[0], caption, share_to_feed: post.share_to_feed })).id;
+          containerId = (await client.createContainer({ media_type: 'REELS', video_url: post.media_urls[0], caption, share_to_feed: post.share_to_feed, ...ai })).id;
           break;
         case 'story_image':
-          containerId = (await client.createContainer({ media_type: 'STORIES', image_url: post.media_urls[0] })).id;
+          containerId = (await client.createContainer({ media_type: 'STORIES', image_url: post.media_urls[0], ...ai })).id;
           break;
         case 'story_video':
-          containerId = (await client.createContainer({ media_type: 'STORIES', video_url: post.media_urls[0] })).id;
+          containerId = (await client.createContainer({ media_type: 'STORIES', video_url: post.media_urls[0], ...ai })).id;
           break;
         case 'carousel': {
           const children: string[] = [];
@@ -87,7 +91,7 @@ registerJob('post.publish', async ({ postId }, job) => {
               : await client.createContainer({ image_url: url, is_carousel_item: true });
             children.push(c.id);
           }
-          containerId = (await client.createContainer({ media_type: 'CAROUSEL', children: children.join(','), caption })).id;
+          containerId = (await client.createContainer({ media_type: 'CAROUSEL', children: children.join(','), caption, ...ai })).id;
           break;
         }
       }
@@ -106,15 +110,27 @@ registerJob('post.publish', async ({ postId }, job) => {
     try {
       permalink = (await client.getMedia(pub.id)).permalink ?? null;
     } catch {}
-    await sql`UPDATE scheduled_posts SET status = 'published', ig_media_id = ${pub.id}, permalink = ${permalink}, error = NULL, updated_at = now() WHERE id = ${postId}`;
-    await emit({ type: 'post.published', accountId: account.id, data: { post_id: postId, media_id: pub.id, permalink } });
+    let aiConfirmed: boolean | null = null;
+    if (post.is_ai_generated) {
+      // Read the label back from Instagram so the user can see it really stuck.
+      try {
+        const m = await client.get(pub.id, { fields: 'is_ai_generated' });
+        if (typeof m?.is_ai_generated === 'boolean') aiConfirmed = m.is_ai_generated;
+      } catch {}
+    }
+    await sql`UPDATE scheduled_posts SET status = 'published', ig_media_id = ${pub.id}, permalink = ${permalink}, ai_label_confirmed = ${aiConfirmed}, error = NULL, updated_at = now() WHERE id = ${postId}`;
+    await emit({ type: 'post.published', accountId: account.id, data: { post_id: postId, media_id: pub.id, permalink, is_ai_generated: post.is_ai_generated, ai_label_confirmed: aiConfirmed } });
   } catch (err: any) {
     if (err instanceof RetryLater) throw err;
     await handleGraphError(account, err);
     const final = job.attempts >= 3;
     logger.warn({ err: err.message, postId }, 'publish failed');
-    await sql`UPDATE scheduled_posts SET status = ${final ? 'failed' : 'scheduled'}, error = ${String(err.message).slice(0, 1000)}, updated_at = now() WHERE id = ${postId}`;
-    if (final) await emit({ type: 'post.failed', accountId: account.id, data: { post_id: postId, error: err.message } });
+    let message = String(err.message);
+    if (post.is_ai_generated && /is_ai_generated/i.test(message)) {
+      message = `Instagram did not accept the AI label for this post: ${message}. Turn the AI label off or post it from the Instagram app.`;
+    }
+    await sql`UPDATE scheduled_posts SET status = ${final ? 'failed' : 'scheduled'}, error = ${message.slice(0, 1000)}, updated_at = now() WHERE id = ${postId}`;
+    if (final) await emit({ type: 'post.failed', accountId: account.id, data: { post_id: postId, error: message } });
     throw err;
   }
 });

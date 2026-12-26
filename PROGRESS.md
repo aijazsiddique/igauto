@@ -66,3 +66,9 @@ Dev: `npm run dev:server` + `npm run dev:web`.
 - UI: Pinterest page (Pins, Calendar, Trend research, Keyword tracker, Analytics, Accounts & setup), Settings > Pinterest app, Pinterest card on Analytics.
 - 15 MCP tools. Tests: server/test/pinterest.test.ts (11) with fake Pinterest server/test/mock-pinterest.ts; 72/72 total. jsdom click-through of every Pinterest screen against a local copy with fake Pinterest/AI: 60/60 checks.
 - Live Pinterest calls not tested yet: need Aijaz's Pinterest app ID/secret on the test site. Array query parameters (interests, pin_ids) are sent repeated, as Pinterest's OpenAPI spec defines; check on first live trends call.
+
+## AI label on scheduled posts (2026-12-26)
+- Meta's Content Publishing API has `is_ai_generated` on POST /<IG_ID>/media (changelog Jun 22, 2026, all versions, Instagram Login and Facebook Login). Not allowed on carousel children; for carousels only the carousel container gets it. Docs don't say whether Stories accept it; igauto sends it and shows a clear error if Meta refuses.
+- Migration 009 (scheduled_posts.is_ai_generated, ai_label_confirmed). After publishing, igauto reads `is_ai_generated` back from the media and stores it (badge "AI label ✓" or "AI label missing").
+- UI: "AI label" switch in New post (off by default). MCP schedule_post takes `is_ai_generated`.
+- Tests: 73/73 (new e2e test for image off, reel on, carousel parent only, story on, MCP). jsdom click-through of the New post switch against a local copy with fake Instagram: 7/7.

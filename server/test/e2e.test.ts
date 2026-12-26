@@ -363,6 +363,57 @@ test('schedule and publish a post', async () => {
   assert.equal(r.statusCode, 400);
 });
 
+test('AI info label is sent on the post container only and read back', async () => {
+  const creates = () => mock.calls.filter((c) => c.path.endsWith('/media') && c.method === 'POST');
+  // Off by default: no is_ai_generated sent
+  mock.reset();
+  let r = await api('POST', '/posts', { account_id: accountId, post_type: 'image', media_urls: ['https://example.com/a.jpg'] });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().is_ai_generated, false);
+  await drainJobs();
+  assert.equal(creates()[0]!.query.is_ai_generated, undefined);
+  let [p] = await sql`SELECT * FROM scheduled_posts WHERE id = ${r.json().id}`;
+  assert.equal(p.status, 'published', p.error);
+  assert.equal(p.ai_label_confirmed, null);
+
+  // Reel with the label on
+  mock.reset();
+  r = await api('POST', '/posts', { account_id: accountId, post_type: 'reel', media_urls: ['https://example.com/a.mp4'], caption: 'AI reel', is_ai_generated: true });
+  assert.equal(r.statusCode, 200, r.body);
+  await drainJobs();
+  assert.equal(creates()[0]!.query.is_ai_generated, 'true');
+  assert.equal(creates()[0]!.query.media_type, 'REELS');
+  [p] = await sql`SELECT * FROM scheduled_posts WHERE id = ${r.json().id}`;
+  assert.equal(p.status, 'published', p.error);
+  assert.equal(p.is_ai_generated, true);
+  assert.equal(p.ai_label_confirmed, true);
+  assert.ok(p.permalink);
+
+  // Carousel: label on the carousel container, never on the children
+  mock.reset();
+  r = await api('POST', '/posts', { account_id: accountId, post_type: 'carousel', media_urls: ['https://example.com/a.jpg', 'https://example.com/b.mp4'], is_ai_generated: true });
+  await drainJobs();
+  [p] = await sql`SELECT * FROM scheduled_posts WHERE id = ${r.json().id}`;
+  assert.equal(p.status, 'published', p.error);
+  assert.equal(p.ai_label_confirmed, true);
+  const c = creates();
+  assert.equal(c.length, 3);
+  assert.equal(c[0]!.query.is_ai_generated, undefined);
+  assert.equal(c[1]!.query.is_ai_generated, undefined);
+  assert.equal(c[2]!.query.media_type, 'CAROUSEL');
+  assert.equal(c[2]!.query.is_ai_generated, 'true');
+
+  // Story with the label on
+  mock.reset();
+  r = await api('POST', '/posts', { account_id: accountId, post_type: 'story_image', media_urls: ['https://example.com/s.jpg'], is_ai_generated: true });
+  await drainJobs();
+  assert.equal(creates()[0]!.query.media_type, 'STORIES');
+  assert.equal(creates()[0]!.query.is_ai_generated, 'true');
+
+  r = await api('POST', '/posts', { account_id: accountId, post_type: 'image', media_urls: ['https://example.com/a.jpg'], is_ai_generated: 'yes' });
+  assert.equal(r.statusCode, 400);
+});
+
 test('analytics daily series has one row per day', async () => {
   const r = await api('GET', '/analytics/overview?days=7');
   assert.equal(r.json().daily.length, 7);
@@ -423,6 +474,8 @@ test('MCP endpoint: auth, list tools, call tools', async () => {
   r = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const names = r.json().result.tools.map((t: any) => t.name);
   for (const n of ['list_accounts', 'create_flow', 'create_automation', 'send_message', 'schedule_post', 'create_broadcast', 'get_flow_guide']) assert.ok(names.includes(n), n);
+  const sp = r.json().result.tools.find((t: any) => t.name === 'schedule_post');
+  assert.ok(sp.inputSchema.properties.is_ai_generated, 'schedule_post takes is_ai_generated');
   r = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_accounts', arguments: {} } });
   assert.match(r.json().result.content[0].text, /demo_shop/);
   r = await rpc({
@@ -430,6 +483,14 @@ test('MCP endpoint: auth, list tools, call tools', async () => {
     params: { name: 'create_automation', arguments: { name: 'From agent', trigger_type: 'dm_keyword', account: '@demo_shop', config: { keywords: ['price'], message: { text: 'Prices start at $9' } } } },
   });
   assert.ok(!r.json().result.isError, r.body);
+  r = await rpc({
+    jsonrpc: '2.0', id: 6, method: 'tools/call',
+    params: { name: 'schedule_post', arguments: { account: '@demo_shop', post_type: 'image', media_urls: ['https://example.com/ai.jpg'], caption: 'made with AI', scheduled_at: '2030-01-01T10:00:00+03:00', is_ai_generated: true } },
+  });
+  assert.ok(!r.json().result.isError, r.body);
+  const scheduled = JSON.parse(r.json().result.content[0].text);
+  assert.equal(scheduled.is_ai_generated, true);
+  await sql`DELETE FROM scheduled_posts WHERE id = ${scheduled.id}`;
   r = await rpc({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'create_flow', arguments: { name: 'bad', graph: { nodes: [{ id: 'x', type: 'nope' }], edges: [] } } } });
   assert.equal(r.json().result.isError, true);
 });

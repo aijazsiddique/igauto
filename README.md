@@ -14,7 +14,7 @@ It uses only Meta's official **Instagram API with Instagram Login** (graph.insta
 - **Inbox / live chat**: conversations, send text and media, 24h window indicator, HUMAN_AGENT tag (7 days, needs Meta approval), pause/resume bot per person, tags, fields, notes, start a flow.
 - **Contacts**: search, tag filter, bulk tag, CSV export, profile (name, username, follower count, follows you).
 - **Broadcasts**: message or flow to a tag segment, now or scheduled, rate limited, and only to people inside the 24h window (Instagram rule); others are counted as skipped.
-- **Publishing**: photo, carousel (2–10, photo/video), reel, story; schedule or publish now; uploads served publicly for Instagram to fetch; publishing quota shown.
+- **Publishing**: photo, carousel (2–10, photo/video), reel, story; schedule or publish now; uploads served publicly for Instagram to fetch; publishing quota shown; **AI label** switch adds Instagram's "AI info" label (Content Publishing API `is_ai_generated`, set on the post or carousel container, never on carousel items) and reads it back after publishing.
 - **Comments**: live feed from webhooks, browse by post, reply, hide/unhide, delete.
 - **Analytics**: messages, comments, triggers, clicks, new contacts per day, top automations, plus Instagram account insights (reach, views, profile views, interactions, follower growth).
 - **Outgoing webhooks** (n8n, Make, Zapier…) for message/comment/contact/flow/post events, HMAC-signed.

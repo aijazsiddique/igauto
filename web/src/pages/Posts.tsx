@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, Plus, Trash2, XCircle, RotateCcw, ExternalLink, Image as ImageIcon } from 'lucide-react';
 import { api, qs, fmtDate } from '../lib/api';
 import { useAccounts } from '../lib/account';
-import { Badge, Empty, Field, Loading, Modal, PageHeader, Tabs, statusTone, useToast } from '../components/ui';
+import { Badge, Empty, Field, Loading, Modal, PageHeader, Tabs, Toggle, statusTone, useToast } from '../components/ui';
 import { UploadButton } from '../components/MessageEditor';
 
 const TYPES = [
@@ -54,7 +54,14 @@ export function PostsPage() {
                       </div>
                     </td>
                     <td className="td text-xs max-w-xs truncate">{p.caption || <span className="text-muted">No caption</span>}<div className="text-muted">@{p.account_username}</div></td>
-                    <td className="td text-xs">{TYPES.find((t) => t.id === p.post_type)?.label}</td>
+                    <td className="td text-xs">
+                      {TYPES.find((t) => t.id === p.post_type)?.label}
+                      {p.is_ai_generated && (
+                        <div className="mt-1" title={p.ai_label_confirmed === true ? 'Instagram confirms the AI info label is on this post' : p.ai_label_confirmed === false ? 'Instagram reports no AI label on the published post' : 'AI info label requested'}>
+                          <Badge tone={p.ai_label_confirmed === false ? 'amber' : 'accent'}>AI label{p.ai_label_confirmed === true ? ' ✓' : p.ai_label_confirmed === false ? ' missing' : ''}</Badge>
+                        </div>
+                      )}
+                    </td>
                     <td className="td text-xs">{fmtDate(p.scheduled_at)}</td>
                     <td className="td">
                       <Badge tone={statusTone(p.status)}>{p.status}</Badge>
@@ -99,6 +106,7 @@ function PostEditor({ onClose }: { onClose: () => void }) {
   const [urls, setUrls] = useState<string[]>(['']);
   const [caption, setCaption] = useState('');
   const [shareToFeed, setShareToFeed] = useState(true);
+  const [aiLabel, setAiLabel] = useState(false);
   const [when, setWhen] = useState<'now' | 'later'>('later');
   const [at, setAt] = useState('');
   const limit = useQuery({ queryKey: ['publish-limit', acc], queryFn: () => api.get(`/accounts/${acc}/publishing-limit`), enabled: !!acc, retry: false });
@@ -110,6 +118,7 @@ function PostEditor({ onClose }: { onClose: () => void }) {
         media_urls: urls.map((u) => u.trim()).filter(Boolean),
         caption,
         share_to_feed: shareToFeed,
+        is_ai_generated: aiLabel,
         scheduled_at: when === 'later' && at ? new Date(at).toISOString() : undefined,
       }),
     onSuccess: () => {
@@ -155,6 +164,10 @@ function PostEditor({ onClose }: { onClose: () => void }) {
         <Field label="Caption"><textarea className="input" rows={4} maxLength={2200} value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Write a caption… #hashtags @mentions" /></Field>
       )}
       {type === 'reel' && <label className="text-sm flex items-center gap-1.5 mb-3"><input type="checkbox" checked={shareToFeed} onChange={(e) => setShareToFeed(e.target.checked)} /> Also show in the main feed</label>}
+      <div className="mb-4">
+        <Toggle checked={aiLabel} onChange={setAiLabel} label="AI label" />
+        <p className="text-[11px] text-muted mt-1">Adds Instagram's "AI info" label, the same as the AI label switch in the Instagram app. Turn it on when the photo or video was made or edited with AI. Instagram may show realistic AI content to fewer new people if it has no label.</p>
+      </div>
       <div className="flex gap-4 text-sm items-center flex-wrap">
         <label className="flex items-center gap-1.5"><input type="radio" checked={when === 'now'} onChange={() => setWhen('now')} /> Publish now</label>
         <label className="flex items-center gap-1.5"><input type="radio" checked={when === 'later'} onChange={() => setWhen('later')} /> Schedule</label>
