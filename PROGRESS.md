@@ -51,3 +51,4 @@ Dev: `npm run dev:server` + `npm run dev:web`.
 - Real Chromium pass on a local copy (fake Instagram + fake AI): every new screen and the 18 old ones, phone layout, client login isolation. One bug found and fixed (client Settings rendered before account info loaded).
 - Needs for a live test: Aijaz's AI key(s), a Stripe test-mode payment link + webhook secret, tester Instagram accounts.
 - Dec 25 afternoon: Aijaz asked for Whop and Polar payment setup. Added (migration 006, Standard Webhooks verifier checked against the spec's test vector). 50/50 tests.
+- 2026-12-26 07:42Z: Aijaz said go live. be59218 pushed to main (adds pre-deploy DB backup to remote-deploy.sh). igauto-deployer run: backup /docker/igauto/backups/predeploy-20261226T074206Z.dump (84K), migrations 004/005/006 applied, healthy, DEPLOY OK. Prod accounts + 3 automations intact in workspace Main (checked via Aijaz_MCP). Login page + healthz OK.
