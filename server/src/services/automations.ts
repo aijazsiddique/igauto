@@ -8,6 +8,7 @@ import { MessageData, contactVars, interpolate, sendMessageData } from './messag
 import { getFlow, messageDataSchema, startFlow } from './flows.js';
 import { emit } from './events.js';
 import { inWs, requireWs } from '../context.js';
+import { Assignment, assignForAutomation, markSent } from './abtests.js';
 
 export const TRIGGER_TYPES = [
   'comment',
@@ -94,7 +95,10 @@ function checkSemantics(input: { trigger_type: string; config: AutomationConfig;
 
 export async function listAutomations(accountId?: string) {
   return sql<AutomationRow[]>`
-    SELECT a.*, f.name AS flow_name FROM automations a LEFT JOIN flows f ON f.id = a.flow_id
+    SELECT a.*, f.name AS flow_name,
+      (SELECT jsonb_build_object('id', t.id, 'status', t.status, 'variants', (SELECT count(*) FROM ab_variants v WHERE v.test_id = t.id))
+        FROM ab_tests t WHERE t.automation_id = a.id AND t.status <> 'completed' LIMIT 1) AS ab_test
+    FROM automations a LEFT JOIN flows f ON f.id = a.flow_id
     WHERE (${accountId ?? null}::uuid IS NULL OR a.account_id IS NULL OR a.account_id = ${accountId ?? null}::uuid)
       AND ${inWs('a.workspace_id')}
     ORDER BY a.created_at DESC`;
@@ -228,18 +232,24 @@ export async function fireAutomation(
   a: AutomationRow,
   account: IgAccountRow,
   contact: ContactRow,
-  ctx: { commentId?: string; text?: string; trigger: string },
+  ctx: { commentId?: string; text?: string; trigger: string; ab?: Assignment | null },
 ): Promise<boolean> {
   if (!(await passesLimits(a, contact))) return false;
+  // A/B test: which version this person gets (comment automations pick it earlier, for the public reply)
+  const ab = ctx.ab !== undefined ? ctx.ab : await assignForAutomation(a.id, contact.id, account.id);
+  const v = ab?.variant;
+  const flowId = v?.flow_id ?? (v?.message ? null : a.flow_id);
+  const message = v?.flow_id ? null : ((v?.message as MessageData | null) ?? (a.config.message as MessageData | undefined) ?? null);
   await sql`UPDATE automations SET triggered_count = triggered_count + 1, last_triggered_at = now() WHERE id = ${a.id}`;
-  await emit({ type: 'automation.triggered', accountId: account.id, contactId: contact.id, automationId: a.id, data: { trigger: ctx.trigger, text: ctx.text ?? null } });
+  await emit({ type: 'automation.triggered', accountId: account.id, contactId: contact.id, automationId: a.id, data: { trigger: ctx.trigger, text: ctx.text ?? null, ...(ab ? { ab_test_variant: ab.variant.key } : {}) } });
   for (const t of a.config.add_tags ?? []) await addTag(contact, t);
   if (ctx.commentId && a.config.dm_enabled === false) return true;
   try {
-    if (a.flow_id) {
-      await startFlow(a.flow_id, account, contact, { automationId: a.id, commentId: ctx.commentId, trigger: ctx.trigger });
-    } else if (a.config.message) {
-      await sendMessageData(account, contact, a.config.message as MessageData, { source: 'automation', commentId: ctx.commentId, automationId: a.id });
+    const abIds = ab ? [ab.id] : undefined;
+    if (flowId) {
+      await startFlow(flowId, account, contact, { automationId: a.id, commentId: ctx.commentId, trigger: ctx.trigger, abAssignmentIds: abIds });
+    } else if (message) {
+      await sendMessageData(account, contact, message, { source: 'automation', commentId: ctx.commentId, automationId: a.id, abAssignmentIds: abIds });
     }
   } catch (err: any) {
     logger.warn({ err: err.message, automation: a.id }, 'automation send failed');
@@ -265,19 +275,22 @@ export async function handleCommentAutomations(
     // dedupe: one automation per comment
     const claimed = await sql`INSERT INTO processed_comments (comment_id, account_id, automation_id) VALUES (${comment.id}, ${account.id}, ${a.id}) ON CONFLICT DO NOTHING RETURNING 1`;
     if (!claimed.length) return null;
-    if (c.public_reply_enabled && (c.public_replies ?? []).length) {
-      const pick = c.public_replies![Math.floor(Math.random() * c.public_replies!.length)]!;
+    const ab = await assignForAutomation(a.id, contact.id, account.id);
+    const replies = ab?.variant.public_replies?.length ? ab.variant.public_replies : (c.public_replies ?? []);
+    if (c.public_reply_enabled && replies.length) {
+      const pick = replies[Math.floor(Math.random() * replies.length)]!;
       const text = interpolate(pick, contactVars(contact, account));
       try {
         await clientFor(account).replyToComment(comment.id, text);
         await sql`UPDATE comments SET replied = true WHERE id = ${comment.id}`;
         await emit({ type: 'comment.replied', accountId: account.id, contactId: contact.id, automationId: a.id, data: { comment_id: comment.id, text } });
+        if (ab) await markSent([ab.id]);
       } catch (err: any) {
         logger.warn({ err: err.message }, 'public comment reply failed');
         await handleGraphError(account, err);
       }
     }
-    const fired = await fireAutomation(a, account, contact, { commentId: comment.id, text: comment.text, trigger: types[0]! });
+    const fired = await fireAutomation(a, account, contact, { commentId: comment.id, text: comment.text, trigger: types[0]!, ab });
     if (fired) return a.id;
     // limits blocked: release claim so another automation could match next time? keep claim to avoid spam
     return null;

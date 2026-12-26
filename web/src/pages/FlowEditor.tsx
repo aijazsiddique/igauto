@@ -453,7 +453,7 @@ function NodeForm({ type, data, onChange, flows }: { type: NType; data: any; onC
             </div>
           ))}
           {(data.branches ?? []).length < 10 && <button className="btn-ghost btn-sm text-accent-2" onClick={() => set({ branches: [...data.branches, { id: uid('r'), weight: 50 }] })}><Plus size={13} /> Add branch</button>}
-          <p className="text-[11px] text-muted">Use it for A/B tests of messages.</p>
+          <p className="text-[11px] text-muted">Give each branch its own message. To see which branch gets more clicks, replies and sales, save the flow and start a test on this step on the <Link className="underline" to="/ab-tests?split=1">A/B tests</Link> page.</p>
         </div>
       );
     case 'checkout':

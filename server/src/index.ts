@@ -6,6 +6,7 @@ import { enqueue, registerJob, startWorker, stopWorker } from './jobs.js';
 import { closeDb, sql } from './db.js';
 import { cleanupSessions } from './services/auth.js';
 import './services/competitors.js';
+import './services/abtests.js';
 
 registerJob('maintenance.daily', async () => {
   await cleanupSessions();
@@ -14,6 +15,8 @@ registerJob('maintenance.daily', async () => {
   await sql`DELETE FROM jobs WHERE status IN ('failed') AND finished_at < now() - interval '30 days'`;
   await sql`DELETE FROM competitor_scans WHERE started_at < now() - interval '180 days'`;
   await sql`DELETE FROM flow_runs WHERE status IN ('done','cancelled','failed') AND updated_at < now() - interval '90 days'`;
+  // tracked links of tests that ended more than a year ago
+  await sql`DELETE FROM ab_links l WHERE l.created_at < now() - interval '365 days' AND NOT EXISTS (SELECT 1 FROM ab_assignments s JOIN ab_tests t ON t.id = s.test_id WHERE s.id = ANY(l.assignment_ids) AND t.status <> 'completed')`;
   await enqueue('maintenance.daily', {}, { delayMs: 24 * 3600_000, dedupeKey: 'maintenance.daily' });
 });
 
@@ -26,6 +29,7 @@ async function main() {
     await enqueue('maintenance.daily', {}, { delayMs: 60_000, dedupeKey: 'maintenance.daily' });
     await enqueue('accounts.refresh_tokens', {}, { delayMs: 5 * 60_000, dedupeKey: 'accounts.refresh_tokens' });
     await enqueue('competitors.tick', {}, { delayMs: 30_000, dedupeKey: 'competitors.tick' });
+    await enqueue('abtests.tick', {}, { delayMs: 2 * 60_000, dedupeKey: 'abtests.tick' });
   }
   logger.info({ url: config.publicUrl }, 'igauto started');
   if (config.setupCode) {

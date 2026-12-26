@@ -12,6 +12,7 @@ import { ContactRow, addTag, getContact, inWindow, setField } from './contacts.j
 import { MessageData, OutsideWindowError, sendMessageData } from './messaging.js';
 import { emit } from './events.js';
 import { createFlow, getFlow, startFlow } from './flows.js';
+import { attributeOrder } from './abtests.js';
 import { createAutomation } from './automations.js';
 
 /**
@@ -275,6 +276,7 @@ export async function applyPayment(workspaceId: string, provider: string, ev: Pa
     WHERE id = ${order!.id} AND status <> 'paid' RETURNING *`;
   if (!updated.length) return 'already recorded';
   const o = updated[0]!;
+  await attributeOrder(o.id, o.contact_id);
   await emit({ type: 'order.paid', accountId: o.account_id, contactId: o.contact_id, workspaceId, data: { order_id: o.id, ref: o.ref, email: o.email, amount: ev.amount ?? null, currency: o.currency, provider, product_id: o.product_id } });
   await enqueue('order.deliver', { orderId: o.id }, { maxAttempts: 3 });
   return o.contact_id ? 'paid' : 'paid (no matching Instagram contact)';

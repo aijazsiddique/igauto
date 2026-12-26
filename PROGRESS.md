@@ -52,3 +52,10 @@ Dev: `npm run dev:server` + `npm run dev:web`.
 - Needs for a live test: Aijaz's AI key(s), a Stripe test-mode payment link + webhook secret, tester Instagram accounts.
 - Dec 25 afternoon: Aijaz asked for Whop and Polar payment setup. Added (migration 006, Standard Webhooks verifier checked against the spec's test vector). 50/50 tests.
 - 2026-12-26 07:42Z: Aijaz said go live. be59218 pushed to main (adds pre-deploy DB backup to remote-deploy.sh). igauto-deployer run: backup /docker/igauto/backups/predeploy-20261226T074206Z.dump (84K), migrations 004/005/006 applied, healthy, DEPLOY OK. Prod accounts + 3 automations intact in workspace Main (checked via Aijaz_MCP). Login page + healthz OK.
+
+## A/B tests (2026-12-26)
+- Migration 007 (ab_tests, ab_variants, ab_assignments, ab_links, ab_conversions). Service server/src/services/abtests.ts; hooks in automations.ts (version picked per person, public reply per version), flows.ts (randomizer steps with a running test, run context carries assignment ids), messaging.ts (link buttons rewritten to /go/<code>, reached marked), inbound.ts (replies), sales.ts (paid orders credited within 7 days).
+- Public route GET /go/:code counts the tap (not HEAD, not link-preview robots) and forwards with 302. Tests that ended stop counting.
+- Job abtests.tick every 10 minutes: notes the first winner, applies it when auto apply is on.
+- UI: A/B tests page (list, create for automations and flow split steps, results, settings, use a version), badge and button on Automations, note in the automation editor and on the Randomizer step.
+- Tests: server/test/abtests.test.ts (11). UI click-through in jsdom against a local copy with fake Instagram: all checks pass.

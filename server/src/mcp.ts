@@ -23,6 +23,7 @@ import * as aiAgent from './services/aiAgent.js';
 import * as ideas from './services/ideas.js';
 import * as sales from './services/sales.js';
 import * as giveaways from './services/giveaways.js';
+import * as abtests from './services/abtests.js';
 
 export const FLOW_GUIDE = `
 # igauto flow graph format
@@ -40,7 +41,7 @@ Edges connect nodes: { "source": nodeId, "sourceHandle": handle, "target": nodeI
              type: add_tag | remove_tag | set_field | clear_field | subscribe | unsubscribe | pause_automation | resume_automation | notify
 - delay      data { seconds }                             handles: "next"   (the 24h window still applies when it resumes)
 - input      data { text, field_key, validation: any|email|phone|number|url, invalid_text?, quick_replies? }  handles: "next" (after a valid answer is saved to field_key)
-- randomizer data { branches: [ { id, weight } ] }        handles: "r:<branchId>"
+- randomizer data { branches: [ { id, weight } ] }        handles: "r:<branchId>". Track it as an A/B test with create_ab_test (flow_id + node_id).
 - webhook    data { url, method: POST|GET, headers?, save_to_field? }   handles: "next", "error". POSTs {account, contact, last_input}. The response may contain
              { "messages": ["text" | MessageData], "set_fields": {..}, "add_tags": [..], "remove_tags": [..] } and those are applied (good for AI replies).
 - goto       data { flow_id }                             starts another flow
@@ -396,6 +397,51 @@ export function buildMcpServer(): McpServer {
       return giveaways.getGiveaway(a.giveaway_id);
     }));
   t('list_giveaways', { description: 'Giveaways with status, comment counts and winners.', inputSchema: {} }, wrap(() => giveaways.listGiveaways()));
+
+  // ---- A/B tests ----
+  const versionShape = z.object({
+    name: z.string().max(60).optional().describe('Short label, e.g. "Short text"'),
+    weight: z.number().int().min(0).max(100).optional().describe('Share of new people (default 50)'),
+    message: messageData.nullable().optional().describe('DM this version sends instead of the automation\'s own (link buttons only). Leave out for "same as the automation".'),
+    flow_id: z.string().uuid().nullable().optional().describe('Flow this version starts instead of the automation\'s own (duplicate the current flow with its own tools and edit it)'),
+    public_replies: z.array(z.string().min(1).max(300)).max(20).nullable().optional().describe('Comment automations: public replies this version posts instead of the automation\'s own'),
+  });
+  const testSettings = {
+    goal: z.enum(abtests.GOALS).optional().describe('What decides the winner: clicks (link button taps), replies (DM or button tap within 24h), sales (paid within 7 days), revenue (per person reached). Default clicks.'),
+    min_sends: z.number().int().min(10).max(100000).optional().describe('People each version must reach before a winner is called (default 100)'),
+    confidence: z.union([z.literal(0.9), z.literal(0.95), z.literal(0.99)]).optional().describe('How sure the test must be (default 0.95)'),
+    auto_apply: z.boolean().optional().describe('When a winner is clear, switch everyone to it and end the test (default false)'),
+  };
+  t('list_ab_tests', { description: 'A/B tests with status and the current verdict (who leads, how sure, how many more people are needed).', inputSchema: {} }, wrap(() => abtests.listTests()));
+  t('get_ab_test', { description: 'One A/B test: what each version sends and its results (reached, link clicks, replies, buyers, revenue, rates) plus the verdict.', inputSchema: { test_id: z.string().uuid() } },
+    wrap((a: any) => abtests.getTest(a.test_id)));
+  t('create_ab_test', {
+    description: 'Start an A/B test. Either on an automation (versions: the first one is usually {} = what the automation sends now; others change the DM message, the flow, and for comment automations the public replies), or on a split (randomizer) step of a flow (flow_id + node_id; each branch is a version). People keep the version they first got. Link buttons in test messages are counted.',
+    inputSchema: {
+      automation_id: z.string().uuid().optional(),
+      flow_id: z.string().uuid().optional(),
+      node_id: z.string().optional().describe('Id of the randomizer step (flow tests)'),
+      name: z.string().max(120).optional(),
+      versions: z.array(versionShape).max(4).optional().describe('Automation tests: 2 to 4 versions. Flow tests: optional names, one per branch in order.'),
+      ...testSettings,
+    },
+  }, wrap((a: any) => {
+    const { versions, ...rest } = a;
+    return abtests.createTest({ ...rest, variants: versions });
+  }));
+  t('update_ab_test', {
+    description: 'Change a test\'s name, goal, minimum people, confidence or auto-apply, and versions\' names and shares. What a version sends can only change before anyone got it.',
+    inputSchema: { test_id: z.string().uuid(), name: z.string().max(120).optional(), versions: z.array(versionShape.extend({ id: z.string().uuid() })).max(4).optional(), ...testSettings },
+  }, wrap((a: any) => {
+    const { test_id, versions, ...rest } = a;
+    return abtests.updateTest(test_id, { ...rest, variants: versions });
+  }));
+  t('pause_ab_test', { description: 'Pause (everyone gets the automation\'s own version, or a random branch) or resume a test.', inputSchema: { test_id: z.string().uuid(), paused: z.boolean() } },
+    wrap((a: any) => abtests.setStatus(a.test_id, a.paused ? 'paused' : 'running')));
+  t('end_ab_test', { description: 'End a test. With version_id, that version becomes what the automation sends (or the only branch of the split step) from now on. Without it nothing changes.', inputSchema: { test_id: z.string().uuid(), version_id: z.string().uuid().optional() } },
+    wrap((a: any) => abtests.endTest(a.test_id, { variantId: a.version_id ?? null })));
+  t('delete_ab_test', { description: 'Delete a test and its results (the automation or flow stays as it is).', inputSchema: { test_id: z.string().uuid() } },
+    wrap(async (a: any) => { await abtests.deleteTest(a.test_id); return { ok: true }; }));
 
   // ---- analytics ----
   t('get_analytics', { description: 'Automation analytics: messages, comments, triggers, clicks, new contacts per day, top automations.', inputSchema: { account: accountRef.optional(), days: z.number().int().min(1).max(365).optional() } },

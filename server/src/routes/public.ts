@@ -21,6 +21,7 @@ import {
 import { HttpError } from '../util/errors.js';
 import { mainWorkspaceId } from '../context.js';
 import { handlePaymentWebhook } from '../services/sales.js';
+import { resolveClick } from '../services/abtests.js';
 
 export const SESSION_COOKIE = 'igauto_session';
 
@@ -183,6 +184,15 @@ export async function publicRoutes(app: FastifyInstance) {
     }
     await ingestWebhook(req.body);
     return reply.send('EVENT_RECEIVED');
+  });
+
+  // ---------------- A/B test link buttons: count the tap, then forward ----------------
+  app.get('/go/:code', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const { code } = req.params as { code: string };
+    const url = await resolveClick(code, { userAgent: String(req.headers['user-agent'] ?? ''), method: req.method });
+    reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').header('X-Robots-Tag', 'noindex');
+    if (!url) return reply.code(404).type('text/plain').send('This link has expired or does not exist.');
+    return reply.redirect(url, 302);
   });
 
   // ---------------- Payment provider webhooks (Stripe, Lemon Squeezy, Gumroad, generic) ----------------

@@ -26,6 +26,8 @@ export const OUTGOING_EVENT_TYPES = [
   'order.created',
   'order.paid',
   'giveaway.drawn',
+  'ab_test.winner_found',
+  'ab_test.completed',
 ] as const;
 
 export interface EventInput {

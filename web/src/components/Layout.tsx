@@ -3,7 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   LayoutDashboard, Users2, MessageCircle, Zap, GitBranch, Megaphone, CalendarClock, MessagesSquare, BarChart3, Settings, AtSign, LogOut, Menu, X, Binoculars,
-  Bot, Clapperboard, ShoppingBag, Gift, Building2,
+  Bot, Clapperboard, ShoppingBag, Gift, Building2, FlaskConical,
 } from 'lucide-react';
 import { useWorkspace } from '../lib/workspace';
 import { api } from '../lib/api';
@@ -15,6 +15,7 @@ const NAV = [
   { to: '/inbox', label: 'Inbox', icon: MessageCircle },
   { to: '/automations', label: 'Automations', icon: Zap },
   { to: '/flows', label: 'Flows', icon: GitBranch },
+  { to: '/ab-tests', label: 'A/B tests', icon: FlaskConical },
   { to: '/ai', label: 'AI assistant', icon: Bot },
   { to: '/sales', label: 'Sales', icon: ShoppingBag },
   { to: '/giveaways', label: 'Giveaways', icon: Gift },

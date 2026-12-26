@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Zap, Trash2, Pencil, MessageSquare, AtSign, Image as ImageIcon, Reply, Hand, HelpCircle, Link2, Radio, Inbox, Sparkles, Copy } from 'lucide-react';
+import { Plus, Zap, Trash2, Pencil, MessageSquare, AtSign, Image as ImageIcon, Reply, Hand, HelpCircle, Link2, Radio, Inbox, Sparkles, Copy, FlaskConical } from 'lucide-react';
 import { api, qs, timeAgo, TRIGGER_LABELS, uid } from '../lib/api';
 import { useAccounts } from '../lib/account';
 import { Badge, CopyField, Empty, Field, Loading, Modal, PageHeader, TagInput, Toggle, useToast } from '../components/ui';
@@ -21,6 +21,7 @@ const TRIGGERS = [
 
 interface Draft {
   id?: string;
+  ab_test?: { id: string; status: string } | null;
   name: string;
   trigger_type: string;
   account_id: string | null;
@@ -105,6 +106,7 @@ export function AutomationsPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState<Draft | null>(null);
+  const nav = useNavigate();
   const { data, isLoading } = useQuery({ queryKey: ['automations', accountId], queryFn: () => api.get<any[]>(`/automations${qs({ account_id: accountId })}`) });
   const toggle = useMutation({
     mutationFn: (a: any) => api.patch(`/automations/${a.id}`, { active: !a.active }),
@@ -122,6 +124,7 @@ export function AutomationsPage() {
     setDraft({
       ...emptyDraft(accountId),
       id: a.id,
+      ab_test: a.ab_test ?? null,
       name: a.name,
       trigger_type: a.trigger_type,
       account_id: a.account_id,
@@ -173,6 +176,7 @@ export function AutomationsPage() {
                       <div className="text-xs text-muted max-w-xs truncate">{triggerSummary(a)}</div>
                     </td>
                     <td className="td text-xs">
+                      {a.ab_test && <div className="mb-1"><Link to={`/ab-tests/${a.ab_test.id}`} className="chip bg-accent-soft text-accent-2"><FlaskConical size={11} /> A/B test {a.ab_test.status === 'paused' ? 'paused' : 'running'}</Link></div>}
                       {a.flow_id ? <Link to={`/flows/${a.flow_id}`} className="underline">Flow: {a.flow_name}</Link> : <span className="text-muted truncate block max-w-xs">{messagePreview(a.config?.message) || (a.config?.public_reply_enabled ? 'Public reply only' : '—')}</span>}
                     </td>
                     <td className="td text-right">
@@ -181,6 +185,7 @@ export function AutomationsPage() {
                     </td>
                     <td className="td text-right whitespace-nowrap">
                       <button className="btn-ghost btn-sm" onClick={() => edit(a)} aria-label="Edit"><Pencil size={14} /></button>
+                      {!a.ab_test && <button className="btn-ghost btn-sm" onClick={() => nav(`/ab-tests?new=${a.id}`)} aria-label="Start an A/B test" title="Start an A/B test"><FlaskConical size={14} /></button>}
                       <button className="btn-ghost btn-sm" onClick={() => duplicate.mutate(a)} aria-label="Duplicate"><Copy size={14} /></button>
                       <button className="btn-ghost btn-sm text-bad" onClick={() => confirm(`Delete “${a.name}”?`) && del.mutate(a.id)} aria-label="Delete"><Trash2 size={14} /></button>
                     </td>
@@ -292,6 +297,12 @@ function AutomationEditor({ draft: initial, onClose }: { draft: Draft; onClose: 
         <button className="btn-accent" onClick={() => save.mutate()} disabled={save.isPending}>{isNew ? 'Create' : 'Save'}</button>
       </>}
     >
+      {d.ab_test && (
+        <div className="card p-3 mb-4 bg-accent-soft/50 border-accent/30 text-sm flex items-center gap-2">
+          <FlaskConical size={15} className="shrink-0" />
+          <span>This automation has an <Link className="underline" to={`/ab-tests/${d.ab_test.id}`}>A/B test</Link> {d.ab_test.status === 'paused' ? 'paused' : 'running'}. What you set here is version A; the other versions are set in the test.</span>
+        </div>
+      )}
       {isNew && (
         <div className="mb-5">
           <div className="label">When this happens</div>

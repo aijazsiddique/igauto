@@ -10,6 +10,7 @@ import { MessageData, OutsideWindowError, contactVars, interpolate, sendMessageD
 import { emit } from './events.js';
 import { inWs, requireWs } from '../context.js';
 import { checkoutMessage } from './sales.js';
+import { pickSplitBranch } from './abtests.js';
 
 // ---------- Schema ----------
 
@@ -255,6 +256,8 @@ export interface RunContext {
   trigger?: string;
   last_input?: string;
   steps?: number;
+  /** A/B test assignments this run belongs to (link buttons counted, person counted as reached) */
+  ab_assignment_ids?: string[];
   [k: string]: unknown;
 }
 
@@ -291,7 +294,7 @@ export async function startFlow(
   flowId: string,
   account: IgAccountRow,
   contact: ContactRow,
-  ctx: { automationId?: string | null; commentId?: string; trigger?: string; startNodeId?: string } = {},
+  ctx: { automationId?: string | null; commentId?: string; trigger?: string; startNodeId?: string; abAssignmentIds?: string[] } = {},
 ): Promise<string> {
   const flow = await getFlow(flowId);
   if (flow.workspace_id !== account.workspace_id) throw new HttpError(404, 'Flow not found');
@@ -300,6 +303,7 @@ export async function startFlow(
   // cancel previous runs of this contact that wait for input, to avoid ambiguity
   await sql`UPDATE flow_runs SET status = 'cancelled', updated_at = now() WHERE contact_id = ${contact.id} AND status IN ('waiting_input')`;
   const context: RunContext = { trigger: ctx.trigger, comment_id: ctx.commentId, steps: 0 };
+  if (ctx.abAssignmentIds?.length) context.ab_assignment_ids = ctx.abAssignmentIds;
   const [run] = await sql<RunRow[]>`
     INSERT INTO flow_runs (flow_id, contact_id, automation_id, status, current_node_id, context)
     VALUES (${flowId}, ${contact.id}, ${ctx.automationId ?? null}, 'running', ${start}, ${sql.json(context as any)})
@@ -405,6 +409,12 @@ export async function executeRun(runId: string): Promise<void> {
         }
 
         case 'randomizer': {
+          const tested = await pickSplitBranch(flow.id, node.id, node.data.branches, contact.id, account.id);
+          if (tested) {
+            ctx.ab_assignment_ids = [...new Set([...(ctx.ab_assignment_ids ?? []), tested.assignmentId])];
+            current = nextTarget(graph, node.id, `r:${tested.branchId}`);
+            break;
+          }
           const total = node.data.branches.reduce((s, b) => s + b.weight, 0) || 1;
           let r = Math.random() * total;
           let chosen = node.data.branches[0]!;
@@ -422,7 +432,7 @@ export async function executeRun(runId: string): Promise<void> {
         case 'goto': {
           if (!node.data.flow_id) { current = null; break; } // not set up yet: end here
           await finish();
-          await startFlow(node.data.flow_id!, account, contact, { automationId: run.automation_id, trigger: 'goto', commentId: ctx.private_reply_used ? undefined : ctx.comment_id });
+          await startFlow(node.data.flow_id!, account, contact, { automationId: run.automation_id, trigger: 'goto', commentId: ctx.private_reply_used ? undefined : ctx.comment_id, abAssignmentIds: ctx.ab_assignment_ids });
           return;
         }
 
@@ -463,11 +473,11 @@ async function sendFromFlow(account: IgAccountRow, contact: ContactRow, flowId: 
   const payloadFor = (b: { id?: string }, kind: 'button' | 'quick_reply') =>
     makePayload(flowId, nodeId, `${kind === 'button' ? 'btn' : 'qr'}:${b.id ?? 'x'}`);
   if (!inWindow(contact) && ctx.comment_id && !ctx.private_reply_used) {
-    await sendMessageData(account, contact, data, { source: 'automation', commentId: ctx.comment_id, flowId }, payloadFor);
+    await sendMessageData(account, contact, data, { source: 'automation', commentId: ctx.comment_id, flowId, abAssignmentIds: ctx.ab_assignment_ids }, payloadFor);
     ctx.private_reply_used = true;
     return 'private_reply_sent';
   }
-  await sendMessageData(account, contact, data, { source: 'automation', flowId }, payloadFor);
+  await sendMessageData(account, contact, data, { source: 'automation', flowId, abAssignmentIds: ctx.ab_assignment_ids }, payloadFor);
   return 'sent';
 }
 

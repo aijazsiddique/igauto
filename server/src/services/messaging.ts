@@ -5,6 +5,7 @@ import { IgAccountRow, clientFor, handleGraphError } from './accounts.js';
 import { ContactRow, inHumanAgentWindow, inWindow } from './contacts.js';
 import { emit } from './events.js';
 import { accountInWs } from '../context.js';
+import { markSent, trackLinks } from './abtests.js';
 
 export interface Button {
   id?: string;
@@ -152,6 +153,8 @@ export interface SendOptions {
   ignoreWindow?: boolean;
   automationId?: string | null;
   flowId?: string | null;
+  /** A/B test assignments this message belongs to: link buttons are counted and the person counts as reached */
+  abAssignmentIds?: string[];
 }
 
 export class OutsideWindowError extends HttpError {
@@ -211,21 +214,31 @@ export async function sendMessageData(
 ): Promise<string[]> {
   const parts = renderMessage(data, contactVars(contact, account), payloadFor);
   if (!parts.length) throw new HttpError(400, 'Message is empty');
+  const ab = opts.abAssignmentIds?.length ? opts.abAssignmentIds : null;
   if (opts.commentId) {
     // Private replies allow exactly one message: send the most important part.
     const main = parts.find((p) => p.kind === 'text' || p.kind === 'template') ?? parts[0]!;
+    if (ab) await trackLinks([main], ab);
     const mid = await sendPart(account, contact, main, opts);
     await sql`UPDATE comments SET dm_sent = true WHERE id = ${opts.commentId}`;
+    if (ab) await markSent(ab);
     return mid ? [mid] : [];
   }
   if (!opts.ignoreWindow) {
     const ok = opts.humanAgent ? inHumanAgentWindow(contact) : inWindow(contact);
     if (!ok) throw new OutsideWindowError();
   }
+  if (ab) await trackLinks(parts, ab);
   const ids: string[] = [];
-  for (const p of parts) {
-    const mid = await sendPart(account, contact, p, opts);
-    if (mid) ids.push(mid);
+  let sentAny = false;
+  try {
+    for (const p of parts) {
+      const mid = await sendPart(account, contact, p, opts);
+      sentAny = true;
+      if (mid) ids.push(mid);
+    }
+  } finally {
+    if (ab && sentAny) await markSent(ab);
   }
   return ids;
 }

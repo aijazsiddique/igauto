@@ -23,6 +23,7 @@ import { AiAssistantPage } from './pages/AiAssistant';
 import { ScriptsPage } from './pages/Scripts';
 import { SalesPage } from './pages/Sales';
 import { GiveawaysPage } from './pages/Giveaways';
+import { AbTestsPage } from './pages/AbTests';
 import { WorkspaceProvider } from './lib/workspace';
 
 export function App() {
@@ -64,6 +65,8 @@ export function App() {
           <Route path="/inbox/:contactId" element={<InboxPage />} />
           <Route path="/contacts" element={<ContactsPage />} />
           <Route path="/automations" element={<AutomationsPage />} />
+          <Route path="/ab-tests" element={<AbTestsPage />} />
+          <Route path="/ab-tests/:id" element={<AbTestsPage />} />
           <Route path="/flows" element={<FlowsPage />} />
           <Route path="/flows/:id" element={<FlowEditorPage />} />
           <Route path="/broadcasts" element={<BroadcastsPage />} />

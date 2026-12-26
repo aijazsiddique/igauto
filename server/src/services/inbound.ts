@@ -7,6 +7,7 @@ import { emit } from './events.js';
 import { candidateAutomations, fireAutomation, getAutomation, handleCommentAutomations, keywordMatch } from './automations.js';
 import { handleFlowPayload, handleWaitingInput, resumeWaitingReply } from './flows.js';
 import { maybeQueueReply } from './aiAgent.js';
+import { recordReply } from './abtests.js';
 
 /** Store raw webhook payload and queue processing. Returns quickly so Meta gets a 200. */
 export async function ingestWebhook(payload: any) {
@@ -137,6 +138,8 @@ export async function handleMessaging(account: IgAccountRow, m: any) {
 
   const fresh = await recordInbound(account, contact, m, kind, text, postback ?? msg?.quick_reply ?? (storyReply ? { story: storyReply } : referral ? { referral } : null));
   if (!fresh && kind !== 'referral') return;
+  // A/B tests: a DM or button tap after a test message counts as a reply for that version
+  if (fresh && kind !== 'referral') await recordReply(contact.id);
   contact = await getContact(contact.id);
   // Fetch name / follow status once so the first reply can be personalised
   if (!contact.profile_fetched_at) contact = await refreshProfile(account, contact, true);

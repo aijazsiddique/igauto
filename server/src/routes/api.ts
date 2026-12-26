@@ -26,6 +26,7 @@ import * as ideas from '../services/ideas.js';
 import * as sales from '../services/sales.js';
 import * as giveaways from '../services/giveaways.js';
 import * as workspaces from '../services/workspaces.js';
+import * as abtests from '../services/abtests.js';
 import { RequestContext, accountInWs, inWs, mainWorkspaceId, requireWs, runWithContext } from '../context.js';
 
 export type Principal =
@@ -597,6 +598,23 @@ export async function apiRoutes(app: FastifyInstance) {
     return reply.header('Content-Type', 'text/csv; charset=utf-8').header('Content-Disposition', 'attachment; filename="giveaway-entries.csv"').send(csv);
   });
   app.post('/giveaways/:id/notify', async (req) => giveaways.notifyWinners(id(req), body(req)));
+
+  // ---------------- A/B tests ----------------
+  app.get('/ab-tests', async () => abtests.listTests());
+  app.post('/ab-tests', async (req) => abtests.createTest(body(req)));
+  app.get('/ab-tests/:id', async (req) => abtests.getTest(id(req)));
+  app.patch('/ab-tests/:id', async (req) => abtests.updateTest(id(req), body(req)));
+  app.delete('/ab-tests/:id', async (req) => {
+    await abtests.deleteTest(id(req));
+    return { ok: true };
+  });
+  app.post('/ab-tests/:id/pause', async (req) => abtests.setStatus(id(req), 'paused'));
+  app.post('/ab-tests/:id/resume', async (req) => abtests.setStatus(id(req), 'running'));
+  app.post('/ab-tests/:id/end', async (req) => {
+    const b = body(req);
+    if (b.variant_id !== undefined && b.variant_id !== null && !uuid.safeParse(b.variant_id).success) throw new HttpError(400, 'Invalid version');
+    return abtests.endTest(id(req), { variantId: b.variant_id ?? null });
+  });
 
   // ---------------- Logs ----------------
   app.get('/logs/webhook-events', { preHandler: agencyOnly }, async (req) => sql`
