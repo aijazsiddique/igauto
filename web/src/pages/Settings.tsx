@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, Send } from 'lucide-react';
 import { api, fmtDate, timeAgo } from '../lib/api';
+import { PinterestAppCard } from './Pinterest';
 import { Badge, CopyField, Field, Loading, Modal, PageHeader, Tabs, Toggle, statusTone, useToast } from '../components/ui';
 import { useWorkspace } from '../lib/workspace';
 import { AiProvidersTab } from './settings/AiProviders';
@@ -10,6 +11,7 @@ import { WorkspacesTab } from './settings/Workspaces';
 
 const ALL_TABS = [
   { id: 'meta', label: 'Meta app', agency: true },
+  { id: 'pinterest', label: 'Pinterest app', agency: true },
   { id: 'ai', label: 'AI providers' },
   { id: 'api', label: 'API & MCP' },
   { id: 'competitors', label: 'Competitors & Apify', agency: true },
@@ -43,6 +45,7 @@ export function SettingsPage() {
       <Tabs tabs={TABS} value={tab} onChange={(id) => setParams({ tab: id })} />
       {tab === 'meta' && <MetaTab />}
       {tab === 'ai' && <AiProvidersTab />}
+      {tab === 'pinterest' && <div className="max-w-xl"><PinterestAppCard canEdit={isOwner} /><p className="text-xs text-muted mt-3">Connect accounts, research trends and schedule Pins on the <a className="text-accent-2 hover:underline" href="/pinterest?tab=accounts">Pinterest page</a>.</p></div>}
       {tab === 'workspaces' && <WorkspacesTab />}
       {tab === 'api' && <ApiTab />}
       {tab === 'competitors' && <ApifyTab />}

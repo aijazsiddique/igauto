@@ -27,6 +27,7 @@ import * as sales from '../services/sales.js';
 import * as giveaways from '../services/giveaways.js';
 import * as workspaces from '../services/workspaces.js';
 import * as abtests from '../services/abtests.js';
+import { pinterestApiRoutes } from './pinterest.js';
 import { RequestContext, accountInWs, inWs, mainWorkspaceId, requireWs, runWithContext } from '../context.js';
 
 export type Principal =
@@ -120,6 +121,8 @@ export async function apiRoutes(app: FastifyInstance) {
     if (p?.kind !== 'user' || !(p.role === 'owner' || p.role === 'client')) throw new HttpError(403, 'Only the owner can do this');
   };
   const isClient = (req: FastifyRequest) => req.principal?.kind !== 'user' || !!req.principal.workspaceId;
+
+  pinterestApiRoutes(app, { ownerOnly, isClient });
 
   // ---------------- Settings ----------------
   app.get('/settings', async (req) => {

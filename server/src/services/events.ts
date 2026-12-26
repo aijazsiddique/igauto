@@ -28,6 +28,10 @@ export const OUTGOING_EVENT_TYPES = [
   'giveaway.drawn',
   'ab_test.winner_found',
   'ab_test.completed',
+  'pin.published',
+  'pin.failed',
+  'pinterest.token_error',
+  'pinterest.trends_captured',
 ] as const;
 
 export interface EventInput {

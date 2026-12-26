@@ -23,6 +23,17 @@ export interface MockAi {
 /** Default behaviour: answers like the igauto assistant would, from the knowledge in the system prompt. */
 export function defaultAnswer(user: string, system: string): string {
   if (system.includes('connection test')) return 'OK';
+  if (system.includes('Pinterest SEO copywriter')) {
+    const kw = (user.match(/Target keyword\(s\): ([^\n]+)/)?.[1] ?? 'budget planner').split(',')[0]!.trim();
+    return JSON.stringify({
+      variants: [
+        { title: `${kw[0]!.toUpperCase() + kw.slice(1)}: the 10-minute weekly money date`, description: `A simple ${kw} routine for couples. Sit down once a week, check your shared spending and plan the next seven days together. Save this for your next money date.`, alt_text: 'Two coffee mugs next to a printed weekly budget sheet', keywords: [kw, 'money date', 'couples budget'], board: { board_id: '700000001', name: 'Couples budgeting', reason: 'Fits the couples angle' }, image_idea: 'Flat lay of a budget sheet with the title as text overlay' },
+        { title: `Free ${kw} template for two`, description: `Split bills fairly with this ${kw} template. Fill in both incomes and see a fair share for rent and groceries. Get the free template.`, alt_text: 'Printable budget template with two columns', keywords: [kw, 'budget template'], board: { board_id: null, name: 'Fair split budgeting', reason: 'A new searchable board for split-by-income content' }, image_idea: 'Template mockup on a clipboard' },
+        { title: 'x'.repeat(150), description: 'Too long title variant', alt_text: '', keywords: '#savings, frugal living', board: { name: 'budget templates' }, image_idea: '' },
+      ],
+      board_ideas: [{ name: 'Fair split budgeting', description: 'Splitting money fairly as a couple' }, { name: 'Couples budgeting', description: 'exists already' }],
+    });
+  }
   if (system.includes('Reel scripts')) {
     return '```json\n' + JSON.stringify({
       title: 'The 50/50 money talk',

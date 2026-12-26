@@ -1,6 +1,7 @@
 import { sql } from './db.js';
 import { config } from './config.js';
 import { decrypt, encrypt, randomToken } from './crypto.js';
+import { HttpError } from './util/errors.js';
 
 export async function getSetting<T = unknown>(key: string): Promise<T | undefined> {
   const rows = await sql<{ value: T }[]>`SELECT value FROM settings WHERE key = ${key}`;
@@ -62,6 +63,31 @@ export async function rotateVerifyToken(): Promise<string> {
   return verifyToken;
 }
 
+export interface PinterestAppConfig {
+  appId: string;
+  appSecret: string;
+}
+
+type StoredPinterestApp = { appId: string; appSecretEnc: string };
+
+/** Pinterest developer app (App ID + secret key), or null when not configured. */
+export async function getPinterestApp(): Promise<PinterestAppConfig | null> {
+  const raw = await getSetting<StoredPinterestApp>('pinterest_app');
+  if (!raw?.appId || !raw.appSecretEnc) return null;
+  return { appId: raw.appId, appSecret: decrypt(raw.appSecretEnc) };
+}
+
+export async function savePinterestApp(appId: string, appSecret: string | undefined): Promise<void> {
+  const existing = await getSetting<StoredPinterestApp>('pinterest_app');
+  const appSecretEnc = appSecret ? encrypt(appSecret) : existing?.appSecretEnc;
+  if (!appSecretEnc) throw new HttpError(400, 'App secret key is required');
+  await setSetting('pinterest_app', { appId, appSecretEnc });
+}
+
+export async function clearPinterestApp(): Promise<void> {
+  await sql`DELETE FROM settings WHERE key = 'pinterest_app'`;
+}
+
 export function urls() {
   return {
     webhookUrl: `${config.publicUrl}/webhooks/instagram`,
@@ -71,5 +97,7 @@ export function urls() {
     mcpUrl: `${config.publicUrl}/mcp`,
     apiBase: `${config.publicUrl}/api/v1`,
     privacyUrl: `${config.publicUrl}/privacy`,
+    termsUrl: `${config.publicUrl}/terms`,
+    pinterestRedirectUrl: `${config.publicUrl}/oauth/pinterest/callback`,
   };
 }

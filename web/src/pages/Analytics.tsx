@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs, TRIGGER_LABELS } from '../lib/api';
 import { useAccounts } from '../lib/account';
 import { Empty, Loading, PageHeader } from '../components/ui';
+import { PinterestSummaryCard } from './PinterestInsights';
 
 export function MiniBars({ data, keys }: { data: any[]; keys: { key: string; color: string; label: string }[] }) {
   const values = data.flatMap((d) => keys.map((k) => Number(d[k.key] ?? 0)));
@@ -62,7 +63,7 @@ export function AnalyticsPage() {
     <div>
       <PageHeader
         title="Analytics"
-        subtitle="Automation results from igauto, and account insights from Instagram."
+        subtitle="Automation results from igauto, account insights from Instagram, and Pinterest results."
         actions={
           <select className="input w-36" value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Period">
             <option value={7}>Last 7 days</option>
@@ -71,6 +72,7 @@ export function AnalyticsPage() {
           </select>
         }
       />
+      <PinterestSummaryCard days={days} />
       {overview.isLoading ? (
         <Loading />
       ) : (

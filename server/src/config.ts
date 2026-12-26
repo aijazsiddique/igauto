@@ -26,6 +26,10 @@ export const config = {
   // Unified login (newer Meta apps): Facebook Login for Business + graph.facebook.com
   fbGraphBase: (process.env.FB_GRAPH_BASE_URL ?? 'https://graph.facebook.com').replace(/\/$/, ''),
   fbOauthBase: (process.env.FB_OAUTH_BASE_URL ?? 'https://www.facebook.com').replace(/\/$/, ''),
+  // Pinterest API v5 (sandbox host is used for accounts connected in sandbox mode, e.g. while the app has Trial access)
+  pinterestApiBase: (process.env.PINTEREST_API_BASE_URL ?? 'https://api.pinterest.com').replace(/\/$/, ''),
+  pinterestSandboxApiBase: (process.env.PINTEREST_SANDBOX_API_BASE_URL ?? 'https://api-sandbox.pinterest.com').replace(/\/$/, ''),
+  pinterestOauthBase: (process.env.PINTEREST_OAUTH_BASE_URL ?? 'https://www.pinterest.com').replace(/\/$/, ''),
   runWorker: (process.env.RUN_WORKER ?? 'true') !== 'false',
   trustProxy: (process.env.TRUST_PROXY ?? 'true') !== 'false',
   logLevel: process.env.LOG_LEVEL ?? (nodeEnv === 'production' ? 'info' : 'debug'),

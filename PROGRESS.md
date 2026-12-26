@@ -59,3 +59,10 @@ Dev: `npm run dev:server` + `npm run dev:web`.
 - Job abtests.tick every 10 minutes: notes the first winner, applies it when auto apply is on.
 - UI: A/B tests page (list, create for automations and flow split steps, results, settings, use a version), badge and button on Automations, note in the automation editor and on the Randomizer step.
 - Tests: server/test/abtests.test.ts (11). UI click-through in jsdom against a local copy with fake Instagram: all checks pass.
+
+## Pinterest (2026-12-26)
+- Migration 008 (pinterest_accounts, pinterest_boards, pinterest_pins, pinterest_trend_trackers, pinterest_trend_snapshots, pinterest_daily_metrics, pinterest_pin_stats; oauth_states.provider/env).
+- Client server/src/pinterestApi.ts (API v5; env production = api.pinterest.com, sandbox = api-sandbox.pinterest.com). Services: pinterest.ts (accounts, OAuth, token refresh job, boards, Pin scheduler + publish job incl. video upload), pinterestTrends.ts (research, featured topics, daily trackers), pinterestAnalytics.ts (daily account metrics, per-Pin 30-day stats, board totals), pinterestAi.ts (Pin writer). Routes server/src/routes/pinterest.ts; OAuth in routes/public.ts; /privacy updated, /terms added.
+- UI: Pinterest page (Pins, Calendar, Trend research, Keyword tracker, Analytics, Accounts & setup), Settings > Pinterest app, Pinterest card on Analytics.
+- 15 MCP tools. Tests: server/test/pinterest.test.ts (11) with fake Pinterest server/test/mock-pinterest.ts; 72/72 total. jsdom click-through of every Pinterest screen against a local copy with fake Pinterest/AI: 60/60 checks.
+- Live Pinterest calls not tested yet: need Aijaz's Pinterest app ID/secret on the test site. Array query parameters (interests, pin_ids) are sent repeated, as Pinterest's OpenAPI spec defines; check on first live trends call.

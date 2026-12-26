@@ -24,6 +24,12 @@ import * as ideas from './services/ideas.js';
 import * as sales from './services/sales.js';
 import * as giveaways from './services/giveaways.js';
 import * as abtests from './services/abtests.js';
+import * as pinterest from './services/pinterest.js';
+import { AI_DISCLOSURES } from './services/pinterest.js';
+import * as pinTrends from './services/pinterestTrends.js';
+import * as pinAnalytics from './services/pinterestAnalytics.js';
+import * as pinAi from './services/pinterestAi.js';
+import { FEATURED_INTERESTS, FEATURED_REGIONS, TREND_AGES, TREND_GENDERS, TREND_INTERESTS, TREND_REGIONS, TREND_TYPES } from './pinterestApi.js';
 
 export const FLOW_GUIDE = `
 # igauto flow graph format
@@ -131,7 +137,7 @@ export function buildMcpServer(): McpServer {
     { name: 'igauto', version: '1.0.0' },
     {
       instructions:
-        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window. For content research, the competitor tracker tools (list_competitor_niches, list_competitors, get_outlier_posts) return competitor pages of a niche and their outlier posts with links.',
+        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window. For content research, the competitor tracker tools (list_competitor_niches, list_competitors, get_outlier_posts) return competitor pages of a niche and their outlier posts with links. Pinterest: research_pinterest_trends and the trend tracker tools find rising search keywords, write_pin_copy drafts Pin titles and descriptions, schedule_pin publishes or schedules Pins, get_pinterest_analytics reports results.',
     },
   );
   const t = server.registerTool.bind(server) as any;
@@ -442,6 +448,105 @@ export function buildMcpServer(): McpServer {
     wrap((a: any) => abtests.endTest(a.test_id, { variantId: a.version_id ?? null })));
   t('delete_ab_test', { description: 'Delete a test and its results (the automation or flow stays as it is).', inputSchema: { test_id: z.string().uuid() } },
     wrap(async (a: any) => { await abtests.deleteTest(a.test_id); return { ok: true }; }));
+
+  // ---- Pinterest ----
+  const pinAccountRef = z.string().describe('Pinterest account: id from list_pinterest_accounts, Pinterest user id or @username. Optional when the workspace has one account.');
+  const pinAcc = async (ref?: string) => pinterest.resolvePinterestAccount(ref ?? null);
+  t('list_pinterest_accounts', { description: 'Connected Pinterest accounts. env "sandbox" means Pins are created on Pinterest\'s sandbox (visible only to the owner, used while the Pinterest app has Trial access).', inputSchema: {} },
+    wrap(() => pinterest.listPinterestAccounts()));
+  t('list_pinterest_boards', { description: 'Boards of a Pinterest account (board_id is needed for schedule_pin; a board name works too).', inputSchema: { account: pinAccountRef.optional(), refresh: z.boolean().optional() } },
+    wrap(async (a: any) => pinterest.listBoards((await pinAcc(a.account)).id, { refresh: a.refresh })));
+  t('create_pinterest_board', { description: 'Create a board on a Pinterest account.', inputSchema: { account: pinAccountRef.optional(), name: z.string().min(1).max(180), description: z.string().max(500).optional(), privacy: z.enum(['PUBLIC', 'SECRET']).optional() } },
+    wrap(async (a: any) => pinterest.createBoard((await pinAcc(a.account)).id, { name: a.name, description: a.description, privacy: a.privacy })));
+  t('schedule_pin', {
+    description: 'Publish a Pin now or schedule it. Images and videos must be public URLs (upload files in igauto to get one). Pinterest uses vertical 2:3 images best (1000x1500). Pins publish to the real account only when it is a production account; set draft=true to save without publishing.',
+    inputSchema: {
+      account: pinAccountRef.optional(),
+      board: z.string().describe('Board id or board name'),
+      create_board_if_missing: z.boolean().optional().describe('Create the board when no board has this name'),
+      media_type: z.enum(['image', 'carousel', 'video']),
+      media_urls: z.array(z.string().url()).min(1).max(5).describe('1 image or video, or 2 to 5 images for a carousel'),
+      cover_image_url: z.string().url().optional().describe('Video cover image (optional)'),
+      title: z.string().max(100).optional(),
+      description: z.string().max(800).optional(),
+      link: z.string().url().optional().describe('Where the Pin leads when tapped'),
+      alt_text: z.string().max(500).optional(),
+      ai_disclosure: z.array(z.enum(AI_DISCLOSURES)).optional().describe('Pinterest AI labels: AI_MODIFIED for AI-made or AI-edited media, SYNTHETIC_PERFORMER for AI-generated people'),
+      keywords: z.array(z.string()).max(20).optional().describe('Target search keywords (kept with the Pin for planning)'),
+      scheduled_at: z.string().datetime({ offset: true }).optional().describe('ISO time with offset; omit to publish now'),
+      draft: z.boolean().optional(),
+    },
+  }, wrap(async (a: any) => {
+    const acc = await pinAcc(a.account);
+    const { account: _x, ...rest } = a;
+    return pinterest.createPin({ ...rest, account_id: acc.id, source: 'mcp' });
+  }));
+  t('list_pins', { description: 'Pins scheduled, published or failed in igauto (newest first). Published ones include their Pinterest link and 30-day stats when synced.', inputSchema: { account: pinAccountRef.optional(), status: z.enum(['draft', 'scheduled', 'publishing', 'published', 'failed', 'cancelled']).optional(), from: z.string().optional(), to: z.string().optional(), limit: z.number().int().min(1).max(500).optional() } },
+    wrap(async (a: any) => pinterest.listPins({ accountId: a.account ? (await pinAcc(a.account)).id : undefined, status: a.status, from: a.from, to: a.to, limit: a.limit })));
+  t('update_pin', { description: 'Change a draft, scheduled, failed or cancelled Pin (text, board, media, time). draft=false schedules a draft.', inputSchema: { pin_id: z.string().uuid(), board: z.string().optional(), title: z.string().max(100).optional(), description: z.string().max(800).optional(), link: z.string().url().optional(), alt_text: z.string().max(500).optional(), media_urls: z.array(z.string().url()).min(1).max(5).optional(), keywords: z.array(z.string()).max(20).optional(), scheduled_at: z.string().datetime({ offset: true }).optional(), draft: z.boolean().optional() } },
+    wrap(async (a: any) => { const { pin_id, ...rest } = a; return pinterest.updatePin(pin_id, rest); }));
+  t('cancel_pin', { description: 'Cancel a scheduled Pin or draft (it stays in the list as cancelled).', inputSchema: { pin_id: z.string().uuid() } },
+    wrap((a: any) => pinterest.cancelPin(a.pin_id)));
+  t('research_pinterest_trends', {
+    description: "Live Pinterest Trends: up to 50 top search keywords for a region today, with week/month/year growth in % and a weekly interest series (0-100) for the past year. trend_type growing = fastest rising, monthly/yearly = most searched, seasonal = coming back around now. Uses Pinterest's official Trends API.",
+    inputSchema: {
+      account: pinAccountRef.optional(),
+      region: z.enum(TREND_REGIONS).optional(),
+      trend_type: z.enum(TREND_TYPES).optional(),
+      interests: z.array(z.enum(TREND_INTERESTS)).optional(),
+      genders: z.array(z.enum(TREND_GENDERS)).optional(),
+      ages: z.array(z.enum(TREND_AGES)).optional(),
+      include_keywords: z.array(z.string()).max(50).optional().describe('Only keywords containing these words'),
+      limit: z.number().int().min(1).max(50).optional(),
+      include_series: z.boolean().optional().describe('Include the weekly series (longer answer)'),
+    },
+  }, wrap(async (a: any) => {
+    const acc = await pinAcc(a.account);
+    const r = await pinTrends.researchTrends({ ...a, account_id: acc.id, account: undefined, include_series: undefined });
+    if (!a.include_series) r.keywords = r.keywords.map(({ time_series: _t, ...k }: any) => k);
+    return r;
+  }));
+  t('get_featured_pinterest_trends', { description: 'Pinterest\'s featured trending topics (US, GB+IE or CA) with related searches, as shown on trends.pinterest.com.', inputSchema: { account: pinAccountRef.optional(), region: z.enum(FEATURED_REGIONS).optional(), interest: z.enum(FEATURED_INTERESTS).optional() } },
+    wrap(async (a: any) => pinTrends.featuredTopics({ account_id: (await pinAcc(a.account)).id, region: a.region, interest: a.interest })));
+  t('list_trend_trackers', { description: 'Saved Pinterest Trends queries that igauto captures every day.', inputSchema: {} }, wrap(() => pinTrends.listTrackers()));
+  t('create_trend_tracker', {
+    description: 'Save a Pinterest Trends query to capture every day (Pinterest only gives today\'s list, so this builds the history). The first capture runs right away.',
+    inputSchema: {
+      name: z.string().min(1).max(120), account: pinAccountRef.optional(), region: z.enum(TREND_REGIONS).optional(), trend_type: z.enum(TREND_TYPES).optional(),
+      interests: z.array(z.enum(TREND_INTERESTS)).optional(), genders: z.array(z.enum(TREND_GENDERS)).optional(), ages: z.array(z.enum(TREND_AGES)).optional(),
+      include_keywords: z.array(z.string()).max(50).optional(), capture_hour: z.number().int().min(0).max(23).optional(), timezone: z.string().optional(),
+    },
+  }, wrap(async (a: any) => { const { account, ...rest } = a; return pinTrends.createTracker({ ...rest, account_id: (await pinAcc(account)).id }); }));
+  t('get_tracked_keywords', {
+    description: 'Keywords from a trend tracker\'s latest capture with movement since the previous day (new, up, down), first seen date, days in the list, growth % and rank history. filter: new = entered the list today, climbing = moved up, rising = biggest week-over-week search growth.',
+    inputSchema: { tracker: z.string().describe('Tracker id or name'), filter: z.enum(['all', 'new', 'rising', 'climbing']).optional(), days: z.number().int().min(2).max(365).optional(), limit: z.number().int().min(1).max(50).optional() },
+  }, wrap(async (a: any) => {
+    const tr: any = await pinTrends.resolveTracker(a.tracker);
+    const r = await pinTrends.trackerKeywords(tr.id, { filter: a.filter, days: a.days });
+    return { ...r, keywords: r.keywords.slice(0, a.limit ?? 50).map(({ time_series: _t, demographics: _d, ...k }: any) => k) };
+  }));
+  t('capture_trends_now', { description: 'Capture a trend tracker now instead of waiting for its daily time.', inputSchema: { tracker: z.string() } },
+    wrap(async (a: any) => pinTrends.captureNow(((await pinTrends.resolveTracker(a.tracker)) as any).id)));
+  t('write_pin_copy', {
+    description: 'AI Pin writer: drafts Pinterest titles, descriptions, alt text and target keywords, and picks an existing board or suggests new board names. Give keywords (for example from research_pinterest_trends), a Reel script id (list_reel_scripts) or a topic. Uses the workspace AI provider.',
+    inputSchema: {
+      account: pinAccountRef.optional(), keywords: z.array(z.string()).max(10).optional(), reel_script_id: z.string().uuid().optional(), topic: z.string().max(3000).optional(),
+      link: z.string().url().optional(), media_type: z.enum(['image', 'carousel', 'video']).optional(), count: z.number().int().min(1).max(5).optional(),
+      notes: z.string().max(2000).optional(), language: z.string().optional(), provider_id: z.string().uuid().optional(), model: z.string().optional(),
+    },
+  }, wrap(async (a: any) => {
+    const acc = await pinterest.resolvePinterestAccount(a.account ?? null).catch(() => null);
+    return pinAi.writePinCopy({ ...a, account: undefined, reel_script_id: undefined, account_id: acc?.id ?? null, idea_id: a.reel_script_id ?? null });
+  }));
+  t('get_pinterest_analytics', { description: 'Pinterest results: impressions, saves, Pin clicks and outbound clicks per day and in total (with the previous period), top Pins and board totals (last 30 days, sum of their Pins), and Pins published from igauto. refresh=true pulls fresh numbers first.', inputSchema: { account: pinAccountRef.optional(), days: z.number().int().min(1).max(365).optional(), refresh: z.boolean().optional() } },
+    wrap(async (a: any) => {
+      const acc = a.account ? await pinAcc(a.account) : null;
+      if (a.refresh) {
+        const list = acc ? [acc] : (await pinterest.listPinterestAccounts()).filter((x: any) => x.env === 'production');
+        for (const x of list) await pinAnalytics.refreshAnalytics(x.id, { force: true });
+      }
+      return pinAnalytics.getAnalytics({ accountId: acc?.id, days: a.days });
+    }));
 
   // ---- analytics ----
   t('get_analytics', { description: 'Automation analytics: messages, comments, triggers, clicks, new contacts per day, top automations.', inputSchema: { account: accountRef.optional(), days: z.number().int().min(1).max(365).optional() } },

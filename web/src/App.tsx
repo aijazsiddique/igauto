@@ -24,6 +24,7 @@ import { ScriptsPage } from './pages/Scripts';
 import { SalesPage } from './pages/Sales';
 import { GiveawaysPage } from './pages/Giveaways';
 import { AbTestsPage } from './pages/AbTests';
+import { PinterestPage } from './pages/Pinterest';
 import { WorkspaceProvider } from './lib/workspace';
 
 export function App() {
@@ -75,6 +76,7 @@ export function App() {
           <Route path="/analytics" element={<AnalyticsPage />} />
           <Route path="/competitors" element={<CompetitorsPage />} />
           <Route path="/scripts" element={<ScriptsPage />} />
+          <Route path="/pinterest" element={<PinterestPage />} />
           <Route path="/ai" element={<AiAssistantPage />} />
           <Route path="/sales" element={<SalesPage />} />
           <Route path="/giveaways" element={<GiveawaysPage />} />

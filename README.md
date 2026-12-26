@@ -18,7 +18,7 @@ It uses only Meta's official **Instagram API with Instagram Login** (graph.insta
 - **Comments**: live feed from webhooks, browse by post, reply, hide/unhide, delete.
 - **Analytics**: messages, comments, triggers, clicks, new contacts per day, top automations, plus Instagram account insights (reach, views, profile views, interactions, follower growth).
 - **Outgoing webhooks** (n8n, Make, Zapier…) for message/comment/contact/flow/post events, HMAC-signed.
-- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 72 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, competitor tracker, AI assistant, Reel scripts, sales, giveaways, A/B tests, plus `get_flow_guide` documentation.
+- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 87 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, competitor tracker, AI assistant, Reel scripts, sales, giveaways, A/B tests, Pinterest, plus `get_flow_guide` documentation.
 - **Competitor outlier tracker** (Competitors page): pick a niche and how many competitor pages to track. igauto finds pages (Apify) or uses usernames you add, reads their latest posts on the days and hour you choose, and flags outlier posts: views (Reels/videos) or likes + comments at least N times (default 3) that page's median. Every post is saved with caption, hashtags, mentions, counts, permalink and media links.
 - **Client workspaces** (Settings → Workspaces): each client gets their own Instagram accounts, contacts, automations, flows, AI assistant, products, payment secrets and API keys. Client logins see only their workspace; the owner switches between workspaces in the sidebar. Apify use can be allowed per workspace. The Meta app is shared.
 - **AI providers** (Settings → AI providers): OpenAI, OpenRouter, Anthropic (Claude), and any OpenAI-compatible or Anthropic-compatible API with your own base URL. Keys are encrypted; you pick the model per provider (model list loaded from the provider). A Test button checks the key and model. Usage is counted per provider.
@@ -27,6 +27,7 @@ It uses only Meta's official **Instagram API with Instagram Login** (graph.insta
 - **Sales in DMs** (Sales page): products with a checkout link and download link. A sales automation (comment or DM keyword → ask email → send a personal checkout link) or a **Checkout** step in any flow. When the payment provider's webhook says paid, igauto marks the order paid, tags the buyer, saves their email and sends the download (or starts a flow). Webhooks: Stripe (signed), Lemon Squeezy (signed), Whop and Polar (Standard Webhooks signatures), Gumroad (secret URL), or any provider with an HMAC header. Orders list with mark paid, resend and cancel.
 - **Giveaway picker** (Giveaways page): reads all comments on a post, applies rules (minimum mentions, keyword, one entry per person, exclude your own accounts, exclude listed users, must follow when Instagram shows it), draws winners and backups with a secure shuffle, saves a SHA-256 proof of the eligible list, CSV export, and optional winner message (public reply and/or private reply within 7 days).
 - **A/B tests** (A/B tests page, or the flask button on an automation): try 2 to 4 versions of an automation's DM (a different message or a different flow) and, for comment automations, its public reply; or test the branches of a Randomizer step in a flow. New people are split by the shares you set and keep the version they first got. Per version igauto counts people reached, link clicks (link buttons and cards go through a short `/go/…` link that counts the tap; link-preview robots don't count), replies (a DM or button tap within 24 hours), buyers and revenue (orders paid within 7 days, refunds excluded). You pick what decides the winner (clicks, replies, sales or revenue per person), how many people each version needs (default 100) and how sure the result must be (90, 95 or 99%, two-proportion z-test; Welch test for revenue). Use any version for everyone with one click, or let igauto switch to the winner by itself and end the test. Events `ab_test.winner_found` and `ab_test.completed` go to outgoing webhooks.
+- **Pinterest** (Pinterest page, official Pinterest API v5 with OAuth): connect Pinterest accounts per workspace; **Pin scheduler** for image, carousel (2 to 5) and video Pins with title, description, link, alt text, board (or a new board), Pinterest's AI labels and target keywords, published now or at a set time, with a month **calendar**; **trend research** with Pinterest's trends API (up to 50 keywords by region, interest, age and gender, week/month/year growth and a weekly series for the past year) and Pinterest's featured topics; **keyword tracker** that saves a trends query every day and shows new, climbing, dropped and fastest-growing keywords with rank history; **AI Pin writer** that turns a keyword, a Reel script or a topic into Pin titles, descriptions, alt text and board picks with your AI provider (it uses tracked trend numbers and the account notes); **Pinterest analytics** (impressions, saves, Pin clicks, outbound clicks per day, kept beyond Pinterest's 90 days; top Pins; board totals summed from their Pins) also shown on the Analytics page. Sandbox mode for apps on Trial access.
 - Logs of incoming webhooks and background jobs, daily cleanup, Postgres-backed job queue with retries.
 
 ## Instagram rules the app follows
@@ -108,6 +109,21 @@ MCP tools: `list_ai_providers`, `get_ai_assistant`, `save_ai_assistant`, `test_a
 `list_reel_scripts`, `update_reel_script`, `list_products`, `create_product`, `create_sales_automation`, `list_orders`,
 `get_sales_summary`, `create_giveaway`, `draw_giveaway`, `list_giveaways`, `list_ab_tests`, `get_ab_test`, `create_ab_test`,
 `update_ab_test`, `pause_ab_test`, `end_ab_test`, `delete_ab_test`. An API key only reaches its own workspace.
+
+## Pinterest setup
+
+1. Create an app on https://developers.pinterest.com (My apps > Connect app). Pinterest asks for a privacy policy URL: use `https://YOUR-DOMAIN/privacy` (terms: `/terms`).
+2. In the app, add the redirect URI shown in igauto (Pinterest page > Accounts & setup, or Settings > Pinterest app): `https://YOUR-DOMAIN/oauth/pinterest/callback`.
+3. Paste the App ID and App secret key into igauto, then press **Connect Pinterest** (live account: trends, analytics, boards) and, while the app has Trial access, **Connect sandbox** (Pins are created in Pinterest's sandbox, visible only to you; no video Pins there).
+4. **Standard access** (public Pins): record a short video of the Connect Pinterest login and of scheduling a Pin in igauto, then in My apps press Upgrade and submit it. Until then Pinterest answers "Apps with Trial access may not create Pins in production" and igauto shows that on the Pin.
+
+Trial-access apps get about 1,000 API calls a day, so igauto caches trend searches for 30 minutes, captures trackers once a day
+and refreshes analytics once a day (or when you press Refresh). Pinterest has no board analytics API: board numbers are the
+sum of their Pins' last-30-day numbers. Video files are uploaded to Pinterest by igauto (from an igauto upload or a public link).
+
+MCP tools: `list_pinterest_accounts`, `list_pinterest_boards`, `create_pinterest_board`, `schedule_pin`, `list_pins`, `update_pin`,
+`cancel_pin`, `research_pinterest_trends`, `get_featured_pinterest_trends`, `list_trend_trackers`, `create_trend_tracker`,
+`get_tracked_keywords`, `capture_trends_now`, `write_pin_copy`, `get_pinterest_analytics`.
 
 ## Development
 
