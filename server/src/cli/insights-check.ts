@@ -18,6 +18,10 @@ const short = (s: string) => s.replace(/\s+/g, ' ').slice(0, 140);
 
 async function main() {
   await migrate();
+  const tracked = await sql`SELECT a.username, count(DISTINCT tm.media_id)::int AS posts, count(s.id)::int AS snapshots, max(s.captured_at) AS last
+    FROM tracked_media tm JOIN ig_accounts a ON a.id = tm.account_id LEFT JOIN media_insight_snapshots s ON s.account_id = tm.account_id AND s.media_id = tm.media_id
+    GROUP BY a.username`;
+  console.log(`[insights-check] views-over-time tracking: ${JSON.stringify(tracked)}`);
   const accs = await sql<IgAccountRow[]>`SELECT * FROM ig_accounts WHERE status = 'active' ORDER BY created_at`;
   console.log(`[insights-check] ${accs.length} active account(s)`);
   for (const a of accs) {
