@@ -7,7 +7,7 @@
 #     No jobs, contacts, automations or outgoing webhooks are copied, so the test copy sends nothing on its own.
 #   - Caddy gets a live route for igauto-test.aijaz.cloud (graceful reload; not saved in caddy-proxy's compose file,
 #     so it goes away if caddy-proxy is re-created).
-# Then it runs the live competitor check if CHECK_USERNAMES is set.
+# Then it runs the live competitor check if CHECK_USERNAMES is set, and the read-only insights check.
 set -euo pipefail
 SRC=${SRC:?}
 DIR=/docker/igauto-staging
@@ -99,6 +99,10 @@ echo "https://$DOMAIN/healthz -> ${code:-none}"
 
 if [ -n "${CHECK_USERNAMES:-}" ]; then
   docker exec igauto-staging-app-1 node dist/server/cli/competitor-check.js $CHECK_USERNAMES || echo "live check exited with an error"
+fi
+# Read-only insights check against the real Instagram API (asks for metrics, changes nothing)
+if [ "${INSIGHTS_CHECK:-1}" = 1 ]; then
+  docker exec igauto-staging-app-1 node dist/server/cli/insights-check.js || echo "insights check exited with an error"
 fi
 docker image prune -f >/dev/null || true
 echo "STAGING DEPLOY OK"

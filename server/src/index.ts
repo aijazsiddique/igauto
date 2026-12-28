@@ -10,6 +10,7 @@ import './services/abtests.js';
 import './services/pinterest.js';
 import './services/pinterestTrends.js';
 import './services/pinterestAnalytics.js';
+import './services/postInsights.js';
 
 registerJob('maintenance.daily', async () => {
   await cleanupSessions();
@@ -17,6 +18,8 @@ registerJob('maintenance.daily', async () => {
   await sql`DELETE FROM jobs WHERE status IN ('done') AND finished_at < now() - interval '3 days'`;
   await sql`DELETE FROM jobs WHERE status IN ('failed') AND finished_at < now() - interval '30 days'`;
   await sql`DELETE FROM competitor_scans WHERE started_at < now() - interval '180 days'`;
+  await sql`DELETE FROM media_insight_snapshots WHERE captured_at < now() - interval '730 days'`;
+  await sql`DELETE FROM tracked_media WHERE next_snapshot_at IS NULL AND posted_at < now() - interval '730 days'`;
   await sql`DELETE FROM pinterest_trend_snapshots WHERE captured_on < now() - interval '730 days'`;
   await sql`DELETE FROM flow_runs WHERE status IN ('done','cancelled','failed') AND updated_at < now() - interval '90 days'`;
   // tracked links of tests that ended more than a year ago
@@ -36,6 +39,7 @@ async function main() {
     await enqueue('abtests.tick', {}, { delayMs: 2 * 60_000, dedupeKey: 'abtests.tick' });
     await enqueue('pinterest.refresh_tokens', {}, { delayMs: 6 * 60_000, dedupeKey: 'pinterest.refresh_tokens' });
     await enqueue('pinterest.trends.tick', {}, { delayMs: 90_000, dedupeKey: 'pinterest.trends.tick' });
+    await enqueue('post_insights.tick', {}, { delayMs: 3 * 60_000, dedupeKey: 'post_insights.tick' });
     await enqueue('pinterest.analytics.tick', {}, { delayMs: 10 * 60_000, dedupeKey: 'pinterest.analytics.tick' });
   }
   logger.info({ url: config.publicUrl }, 'igauto started');

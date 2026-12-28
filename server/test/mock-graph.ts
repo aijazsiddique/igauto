@@ -38,6 +38,10 @@ export interface MockGraph {
     comments: Record<string, any[]>;
     /** user ids whose profile can't be read (never messaged the account) */
     noConsent: Record<string, boolean>;
+    /** views added to a media's insights (to simulate a post growing) */
+    extraViews: Record<string, number>;
+    /** media id -> timestamp override */
+    postedAt: Record<string, string>;
   };
 }
 
@@ -45,7 +49,7 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
   const calls: MockCall[] = [];
   /** container and published media ids that carry the AI info label */
   const aiLabelled = new Set<string>();
-  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'demo_shop', followers: {}, containerStatus: 'FINISHED', msgCounter: 0, bd: {}, bdCalls: 0, comments: {}, noConsent: {} };
+  const state: MockGraph['state'] = { igId: '17841400000000001', username: 'demo_shop', followers: {}, containerStatus: 'FINISHED', msgCounter: 0, bd: {}, bdCalls: 0, comments: {}, noConsent: {}, extraViews: {}, postedAt: {} };
 
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url ?? '/', 'http://localhost');
@@ -129,7 +133,7 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
     if (parts[1] === 'media' && req.method === 'GET') {
       return json(200, { data: [
         { id: 'media_1', caption: 'Budget tips for couples', media_type: 'IMAGE', media_product_type: 'FEED', media_url: 'https://picsum.photos/400', permalink: 'https://instagram.com/p/1', timestamp: '2026-12-20T10:00:00+0000', comments_count: 3, like_count: 10 },
-        { id: 'media_2', caption: '50/50 vs split by income', media_type: 'VIDEO', media_product_type: 'REELS', thumbnail_url: 'https://picsum.photos/401', permalink: 'https://instagram.com/reel/2', timestamp: '2026-12-22T10:00:00+0000', comments_count: 8, like_count: 40 },
+        { id: 'media_2', caption: '50/50 vs split by income', media_type: 'VIDEO', media_product_type: 'REELS', thumbnail_url: 'https://picsum.photos/401', permalink: 'https://instagram.com/reel/2', timestamp: state.postedAt['media_2'] ?? '2026-12-22T10:00:00+0000', comments_count: 8, like_count: 40 },
       ] });
     }
     if (parts[1] === 'media' && req.method === 'POST') {
@@ -157,8 +161,55 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
       return json(200, { data: slice, paging: more ? { cursors: { after: String(after + lim) }, next: `${u.origin}${u.pathname}?after=${after + lim}` } : { cursors: {} } });
     }
     if (parts[1] === 'insights') {
-      if (query.metric === 'follower_count') return json(200, { data: [{ name: 'follower_count', values: [{ value: 5, end_time: '2026-12-22T08:00:00+0000' }, { value: 7, end_time: '2026-12-23T08:00:00+0000' }] }] });
-      return json(200, { data: [{ name: query.metric, total_value: { value: 100 }, values: [{ value: 42 }] }] });
+      const metrics = String(query.metric ?? '').split(',').filter(Boolean);
+      const target = parts[0]!;
+      const isAccount = target === state.igId;
+      if (isAccount) {
+        if (query.metric === 'follower_count') return json(200, { data: [{ name: 'follower_count', values: [{ value: 5, end_time: '2026-12-22T08:00:00+0000' }, { value: 7, end_time: '2026-12-23T08:00:00+0000' }] }] });
+        if (metrics.includes('website_clicks')) return json(400, { error: { message: '(#100) metric[0] must be one of the following values: reach, views', code: 100 } });
+        if (query.metric === 'online_followers') {
+          return json(200, { data: [{ name: 'online_followers', period: 'lifetime', values: [
+            { value: { '0': 10, '1': 5, '20': 90, '21': 120 }, end_time: '2026-12-22T08:00:00+0000' },
+            { value: { '0': 12, '1': 7, '20': 110, '21': 100 }, end_time: '2026-12-23T08:00:00+0000' },
+            { value: {}, end_time: '2026-12-24T08:00:00+0000' },
+          ] }] });
+        }
+        if (query.metric === 'reach' && query.metric_type === 'time_series') {
+          return json(200, { data: [{ name: 'reach', period: 'day', values: [{ value: 30, end_time: '2026-12-22T08:00:00+0000' }, { value: 70, end_time: '2026-12-23T08:00:00+0000' }] }] });
+        }
+        const dims: Record<string, string[]> = {
+          media_product_type: ['REELS', 'FEED', 'STORY'],
+          follow_type: ['FOLLOWER', 'NON_FOLLOWER'],
+          contact_button_type: ['BOOK_NOW', 'EMAIL'],
+          age: ['18-24', '25-34'],
+          gender: ['F', 'M'],
+          country: ['IN', 'QA', 'US'],
+          city: ['Doha, Ad Dawhah', 'Mumbai, Maharashtra'],
+        };
+        if (query.breakdown === 'follower_type') return json(400, { error: { message: 'An unknown error has occurred.', code: 1 } });
+        return json(200, { data: metrics.map((m) => {
+          const tv: any = { value: 100 };
+          if (query.breakdown) {
+            const vals = dims[String(query.breakdown)] ?? ['X'];
+            tv.breakdowns = [{ dimension_keys: [query.breakdown], results: vals.map((v, i) => ({ dimension_values: [v], value: 60 - i * 20 })) }];
+          }
+          return { name: m, period: query.period, total_value: tv };
+        }) });
+      }
+      // media insights
+      const reel = target === 'media_2' || target.startsWith('reel_');
+      if (reel) {
+        const bad = metrics.find((m) => ['follows', 'profile_visits', 'profile_activity', 'navigation'].includes(m));
+        if (bad) return json(400, { error: { message: `(#100) metric[${metrics.indexOf(bad)}] must be one of the following values: views, reach, likes`, code: 100 } });
+      }
+      if (metrics.some((m) => m === 'facebook_views' || m === 'crossposted_views')) return json(400, { error: { message: 'This media was not shared to Facebook', code: 100 } });
+      const base: Record<string, number> = { views: 1000 + (state.extraViews[target] ?? 0), reach: 800, likes: 50, comments: 5, shares: 20, saved: 10, reposts: 2, total_interactions: 87, ig_reels_avg_watch_time: 6500, ig_reels_video_view_total_time: 6500000, reels_skip_rate: 42.5, follows: 4, profile_visits: 12, total_views: 1100, total_likes: 55, total_comments: 6 };
+      return json(200, { data: metrics.map((m) => {
+        if (query.breakdown) {
+          return { name: m, period: 'lifetime', total_value: { value: 9, breakdowns: [{ dimension_keys: [query.breakdown], results: [{ dimension_values: ['BIO_LINK_CLICKED'], value: 7 }, { dimension_values: ['EMAIL'], value: 2 }] }] } };
+        }
+        return { name: m, period: 'lifetime', values: [{ value: base[m] ?? 100 }] };
+      }) });
     }
     if (parts.length === 1 && req.method === 'GET' && String(query.fields ?? '').startsWith('business_discovery')) {
       state.bdCalls++;
@@ -195,6 +246,7 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
         if (String(query.fields ?? '') === 'is_ai_generated') return json(200, { id, is_ai_generated: aiLabelled.has(id) });
         return json(200, { id, permalink: `https://instagram.com/p/${id}` });
       }
+      if (id === 'media_2' || id.startsWith('reel_')) return json(200, { id, caption: `Reel ${id}`, media_type: 'VIDEO', media_product_type: 'REELS', thumbnail_url: 'https://picsum.photos/401', permalink: `https://instagram.com/reel/${id}`, timestamp: state.postedAt[id] ?? '2026-12-22T10:00:00+0000', comments_count: 8, like_count: 40 });
       if (id.startsWith('media_')) return json(200, { id, caption: `Giveaway post ${id} - comment and tag a friend`, media_type: 'IMAGE', media_product_type: 'FEED', permalink: `https://instagram.com/p/${id}`, timestamp: '2026-12-20T10:00:00+0000', comments_count: 3, like_count: 10 });
       if (id.startsWith('missing_')) return json(400, { error: { message: 'Object does not exist', code: 100, error_subcode: 33 } });
       if (state.noConsent[id]) return json(400, { error: { message: 'User consent is required to access user profile', code: 230 } });

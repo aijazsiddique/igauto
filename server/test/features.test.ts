@@ -736,9 +736,9 @@ test('Sales: MCP tools', async () => {
 test('Giveaways: reads every comment, applies the rules, picks winners securely', async () => {
   const comments: any[] = [];
   for (let i = 0; i < 120; i++) {
-    comments.push({ id: `gc${i}`, text: i % 3 === 0 ? `WIN @friend${i} @pal${i}` : i % 3 === 1 ? `win @friend${i}` : 'nice!', username: `user${i % 100}`, from: { id: `u${i % 100}`, username: `user${i % 100}` }, timestamp: new Date(Date.parse('2026-12-20T00:00:00Z') + i * 60_000).toISOString() });
+    comments.push({ id: `gc${i}`, text: i % 3 === 0 ? `WIN @friend${i} @pal${i}` : i % 3 === 1 ? `win @friend${i}` : 'nice!', username: `user${i % 100}`, from: { id: `u${i % 100}`, username: `user${i % 100}` }, timestamp: new Date(Date.now() - 2 * 86400_000 + i * 60_000).toISOString() });
   }
-  comments.push({ id: 'gcown', text: 'WIN @a @b', username: 'demo_shop', from: { id: IG_ID, username: 'demo_shop' }, timestamp: '2026-12-20T05:00:00Z' });
+  comments.push({ id: 'gcown', text: 'WIN @a @b', username: 'demo_shop', from: { id: IG_ID, username: 'demo_shop' }, timestamp: new Date(Date.now() - 86400_000).toISOString() });
   mock.state.comments['media_1'] = comments;
   let r = await api('POST', '/giveaways', { account_id: accountId, media_id: 'missing_1' });
   assert.equal(r.statusCode, 400);

@@ -198,8 +198,8 @@ export class IgClient {
   accountInsights(metric: string, params: Params) {
     return this.get(`${this.igId}/insights`, { metric, ...params });
   }
-  mediaInsights(mediaId: string, metric: string) {
-    return this.get(`${mediaId}/insights`, { metric });
+  mediaInsights(mediaId: string, metric: string, params: Params = {}) {
+    return this.get(`${mediaId}/insights`, { metric, ...params });
   }
 }
 

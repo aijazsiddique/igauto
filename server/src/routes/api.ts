@@ -15,6 +15,7 @@ import * as automations from '../services/automations.js';
 import * as broadcasts from '../services/broadcasts.js';
 import * as posts from '../services/posts.js';
 import * as insights from '../services/insights.js';
+import * as postInsights from '../services/postInsights.js';
 import * as media from '../services/media.js';
 import { OUTGOING_EVENT_TYPES, emit } from '../services/events.js';
 import { enqueue } from '../jobs.js';
@@ -230,8 +231,17 @@ export async function apiRoutes(app: FastifyInstance) {
   app.get('/accounts/:id/media', async (req) => media.listIgMedia(id(req), Number(q(req).limit ?? 25), q(req).after));
   app.get('/accounts/:id/media/:mediaId/comments', async (req) =>
     media.listIgComments(id(req), String((req.params as any).mediaId), Number(q(req).limit ?? 50), q(req).after));
-  app.get('/accounts/:id/media/:mediaId/insights', async (req) => insights.mediaInsights(id(req), String((req.params as any).mediaId)));
-  app.get('/accounts/:id/insights', async (req) => insights.accountInsights(id(req), Number(q(req).days ?? 28)));
+  app.get('/accounts/:id/media/:mediaId/insights', async (req) => postInsights.mediaInsights(id(req), String((req.params as any).mediaId), { timeline: q(req).timeline !== 'false' }));
+  app.get('/accounts/:id/media/:mediaId/timeline', async (req) => {
+    const a = await accounts.getAccount(id(req));
+    return postInsights.postTimeline(a.id, String((req.params as any).mediaId));
+  });
+  app.get('/accounts/:id/post-insights', async (req) =>
+    postInsights.listPostInsights(id(req), { limit: Number(q(req).limit ?? 12), type: (['all', 'reels', 'feed'].includes(q(req).type ?? '') ? q(req).type : 'all') as any, refresh: q(req).refresh === '1' }));
+  app.get('/accounts/:id/post-tracking', async (req) => postInsights.trackingStatus(id(req)));
+  app.put('/accounts/:id/post-tracking', async (req) => postInsights.setPostTracking(id(req), !!(body(req) as any).enabled));
+  app.get('/accounts/:id/insights', async (req) => insights.accountInsights(id(req), Number(q(req).days ?? 28), { refresh: q(req).refresh === '1' }));
+  app.get('/accounts/:id/audience', async (req) => insights.audienceInsights(id(req), q(req).timeframe === 'this_week' ? 'this_week' : 'this_month', { refresh: q(req).refresh === '1' }));
   app.get('/accounts/:id/publishing-limit', async (req) => posts.publishingLimit(id(req)));
 
   // ---------------- Comments ----------------

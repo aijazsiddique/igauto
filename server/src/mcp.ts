@@ -13,6 +13,7 @@ import * as automations from './services/automations.js';
 import * as broadcasts from './services/broadcasts.js';
 import * as posts from './services/posts.js';
 import * as insights from './services/insights.js';
+import * as postInsights from './services/postInsights.js';
 import * as media from './services/media.js';
 import * as competitors from './services/competitors.js';
 import * as apify from './services/apify.js';
@@ -151,14 +152,22 @@ export function buildMcpServer(): McpServer {
     wrap(async (a: any) => accounts.syncAccount((await acc(a.account))!.id)));
   t('set_account_automation', { description: 'Turn all automations for an account on or off.', inputSchema: { account: accountRef, enabled: z.boolean() } },
     wrap(async (a: any) => accounts.updateAccount((await acc(a.account))!.id, { automation_enabled: a.enabled })));
-  t('get_account_insights', { description: 'Instagram account insights (reach, views, profile views, interactions, follower growth) for up to 30 days.', inputSchema: { account: accountRef, days: z.number().int().min(1).max(30).optional() } },
-    wrap(async (a: any) => insights.accountInsights((await acc(a.account))!.id, a.days ?? 28)));
+  t('get_account_insights', { description: 'Every account-level Instagram metric for up to 30 days: reach, views, accounts engaged, interactions, likes, comments, saves, shares, replies, reposts, follows and unfollows, profile link taps, profile views; breakdowns by content type (reels, posts, stories, ads), followers vs non-followers, follows vs unfollows and contact button; daily reach and follower count. Instagram gives no view sources (Reels tab, Explore).', inputSchema: { account: accountRef, days: z.number().int().min(1).max(30).optional(), refresh: z.boolean().optional().describe('skip the 10-minute cache') } },
+    wrap(async (a: any) => insights.accountInsights((await acc(a.account))!.id, a.days ?? 28, { refresh: a.refresh })));
+  t('get_audience_insights', { description: 'Account audience: followers and engaged accounts by age, gender, country and city (this_week or this_month), and when followers are online by hour (last 30 days, busiest hours). Instagram gives this for the whole account only, not per post; needs 100+ followers / engagements.', inputSchema: { account: accountRef, timeframe: z.enum(['this_week', 'this_month']).optional(), refresh: z.boolean().optional() } },
+    wrap(async (a: any) => insights.audienceInsights((await acc(a.account))!.id, a.timeframe ?? 'this_month', { refresh: a.refresh })));
 
   // ---- media & comments ----
   t('list_media', { description: 'List recent posts/reels of an account (ids are needed for post-specific comment automations).', inputSchema: { account: accountRef, limit: z.number().int().min(1).max(100).optional(), after: z.string().optional() } },
     wrap(async (a: any) => media.listIgMedia((await acc(a.account))!.id, a.limit ?? 25, a.after)));
-  t('get_media_insights', { description: 'Insights (reach, views, likes, comments, shares, saves) for one post or reel.', inputSchema: { account: accountRef, media_id: z.string() } },
-    wrap(async (a: any) => insights.mediaInsights((await acc(a.account))!.id, a.media_id)));
+  t('get_media_insights', { description: 'Every Instagram metric for one post, reel or story: views, reach, likes, comments, shares, saves, reposts, interactions; for reels average watch time, total watch time and skip rate (first 3 seconds); follows and profile visits where Instagram gives them; profile actions and story navigation breakdowns; Facebook cross-post views. Also rates (like, share, save, comment, follow per 1000 views, engagement by reach, hold rate, avg views per hour) and the views-over-time history igauto has saved (views per hour, views at 1h/3h/6h/24h/48h...). not_in_api lists what Instagram does not give per post.', inputSchema: { account: accountRef, media_id: z.string(), include_timeline: z.boolean().optional() } },
+    wrap(async (a: any) => postInsights.mediaInsights((await acc(a.account))!.id, a.media_id, { timeline: a.include_timeline !== false })));
+  t('list_post_insights', { description: 'Recent posts with their main metrics and rates side by side (views, reach, avg watch time, skip rate, like/share/save rate, follows...), to compare reels. Cached 5 minutes.', inputSchema: { account: accountRef, limit: z.number().int().min(1).max(50).optional(), type: z.enum(['all', 'reels', 'feed']).optional(), refresh: z.boolean().optional() } },
+    wrap(async (a: any) => postInsights.listPostInsights((await acc(a.account))!.id, { limit: a.limit, type: a.type, refresh: a.refresh })));
+  t('get_post_timeline', { description: 'Views over time for one post from igauto snapshots (hourly for the first 48h, every 6h to day 7, daily to day 30): each snapshot with views gained and views per hour, plus views at 1h, 2h, 3h, 6h, 12h, 24h, 48h, 72h, 7d, 14d, 30d. Posts are tracked automatically from when igauto first sees them.', inputSchema: { account: accountRef, media_id: z.string() } },
+    wrap(async (a: any) => postInsights.postTimeline((await acc(a.account))!.id, a.media_id)));
+  t('set_post_tracking', { description: 'Turn the automatic views-over-time snapshots of recent posts on or off for an account (on by default).', inputSchema: { account: accountRef, enabled: z.boolean() } },
+    wrap(async (a: any) => postInsights.setPostTracking((await acc(a.account))!.id, a.enabled)));
   t('list_post_comments', { description: 'List comments on a post from Instagram.', inputSchema: { account: accountRef, media_id: z.string(), limit: z.number().int().max(100).optional() } },
     wrap(async (a: any) => media.listIgComments((await acc(a.account))!.id, a.media_id, a.limit ?? 50)));
   t('list_recent_comments', { description: 'Comments received through webhooks (newest first), with whether a reply/DM was sent.', inputSchema: { account: accountRef.optional(), limit: z.number().int().max(500).optional() } },
