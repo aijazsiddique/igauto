@@ -19,6 +19,14 @@ export const config = {
   publicUrl: (process.env.PUBLIC_URL ?? 'http://localhost:3000').replace(/\/$/, ''),
   uploadDir: path.resolve(process.env.UPLOAD_DIR ?? './uploads'),
   maxUploadMb: Number(process.env.MAX_UPLOAD_MB ?? 25),
+  // Media uploaded or imported for posts (MCP upload, upload links, Google Drive / Dropbox / URL import). Reels can be 300 MB.
+  maxMediaMb: Number(process.env.MAX_MEDIA_MB ?? 300),
+  // Auto-delete: posting media that no scheduled post uses is removed after this many days,
+  // and media of published posts this many hours after publishing (Instagram has its own copy by then).
+  mediaKeepUnusedDays: Number(process.env.MEDIA_KEEP_UNUSED_DAYS ?? 7),
+  mediaKeepAfterPublishHours: Number(process.env.MEDIA_KEEP_AFTER_PUBLISH_HOURS ?? 24),
+  // Refuse new uploads when the disk would have less than this free
+  mediaMinFreeMb: Number(process.env.MEDIA_MIN_FREE_MB ?? 1024),
   graphBase: (process.env.GRAPH_BASE_URL ?? 'https://graph.instagram.com').replace(/\/$/, ''),
   graphVersion: process.env.GRAPH_API_VERSION ?? 'v25.0',
   igOauthBase: (process.env.IG_OAUTH_BASE_URL ?? 'https://www.instagram.com').replace(/\/$/, ''),

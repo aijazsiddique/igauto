@@ -6,13 +6,17 @@ import { RetryLater, enqueue, registerJob } from '../jobs.js';
 import { getAccount, clientFor, handleGraphError } from './accounts.js';
 import { emit } from './events.js';
 import { logger } from '../logger.js';
+import { MediaProblem, mediaUrlsForPublish, resolvePostMedia } from './postMedia.js';
 
 export const POST_TYPES = ['image', 'carousel', 'reel', 'story_image', 'story_video'] as const;
 
 export const postInputSchema = z.object({
   account_id: z.string().uuid(),
   post_type: z.enum(POST_TYPES),
-  media_urls: z.array(z.string().url()).min(1).max(10),
+  /** Public URLs, igauto media URLs, Google Drive / Dropbox share links, or media ids from an upload */
+  media_urls: z.array(z.string().min(1).max(2000)).max(10).default([]),
+  /** Media ids from upload_media / create_upload_link / import_media_from_url (added after media_urls) */
+  media_ids: z.array(z.string().uuid()).max(10).default([]),
   caption: z.string().max(2200).default(''),
   share_to_feed: z.boolean().default(true),
   /** Instagram's "AI info" label (self-disclosure that the post was made or edited with AI) */
@@ -32,13 +36,17 @@ export async function createPost(raw: unknown) {
   const p = postInputSchema.safeParse(raw);
   if (!p.success) throw new HttpError(400, 'Invalid post', p.error.issues.slice(0, 10));
   const i = p.data;
-  if (i.post_type === 'carousel' && i.media_urls.length < 2) throw new HttpError(400, 'A carousel needs 2 to 10 items');
-  if (i.post_type !== 'carousel' && i.media_urls.length !== 1) throw new HttpError(400, 'This post type takes exactly one media URL');
+  const refs = [...i.media_urls, ...i.media_ids].map((r) => r.trim()).filter(Boolean);
+  if (!refs.length) throw new HttpError(400, 'Give the media: media_ids from an upload, or media_urls (public link, Google Drive or Dropbox share link)');
+  if (refs.length > 10) throw new HttpError(400, 'A post can have up to 10 media items');
+  if (i.post_type === 'carousel' && refs.length < 2) throw new HttpError(400, 'A carousel needs 2 to 10 items');
+  if (i.post_type !== 'carousel' && refs.length !== 1) throw new HttpError(400, 'This post type takes exactly one media item');
   await getAccount(i.account_id);
   const when = i.scheduled_at ? new Date(i.scheduled_at) : new Date();
+  const media = await resolvePostMedia(refs, i.post_type);
   const [row] = await sql`
-    INSERT INTO scheduled_posts (account_id, post_type, media_urls, caption, share_to_feed, is_ai_generated, scheduled_at)
-    VALUES (${i.account_id}, ${i.post_type}, ${i.media_urls}, ${i.caption}, ${i.share_to_feed}, ${i.is_ai_generated}, ${when})
+    INSERT INTO scheduled_posts (account_id, post_type, media_urls, media_ids, caption, share_to_feed, is_ai_generated, scheduled_at)
+    VALUES (${i.account_id}, ${i.post_type}, ${media.urls}, ${media.ids}, ${i.caption}, ${i.share_to_feed}, ${i.is_ai_generated}, ${when})
     RETURNING *`;
   await enqueue('post.publish', { postId: row!.id }, { runAt: when, maxAttempts: 3, dedupeKey: `post:${row!.id}` });
   return row!;
@@ -63,6 +71,21 @@ registerJob('post.publish', async ({ postId }, job) => {
   if (!post || !['scheduled', 'publishing'].includes(post.status)) return;
   const account = await getAccount(post.account_id);
   const client = clientFor(account);
+  if (!post.container_id) {
+    // Uploaded / imported media: wait until it is ready, then use its final public URL
+    try {
+      const media = await mediaUrlsForPublish(post as any);
+      if (media.changed) {
+        await sql`UPDATE scheduled_posts SET media_urls = ${media.urls} WHERE id = ${postId}`;
+        post.media_urls = media.urls;
+      }
+    } catch (err: any) {
+      if (!(err instanceof MediaProblem)) throw err; // RetryLater: still processing
+      await sql`UPDATE scheduled_posts SET status = 'failed', error = ${String(err.message).slice(0, 1000)}, updated_at = now() WHERE id = ${postId}`;
+      await emit({ type: 'post.failed', accountId: account.id, data: { post_id: postId, error: err.message } });
+      return;
+    }
+  }
   await sql`UPDATE scheduled_posts SET status = 'publishing', attempts = attempts + 1, updated_at = now() WHERE id = ${postId}`;
   try {
     let containerId: string = post.container_id;

@@ -17,6 +17,7 @@ import * as posts from '../services/posts.js';
 import * as insights from '../services/insights.js';
 import * as postInsights from '../services/postInsights.js';
 import * as media from '../services/media.js';
+import * as postMedia from '../services/postMedia.js';
 import { OUTGOING_EVENT_TYPES, emit } from '../services/events.js';
 import { enqueue } from '../jobs.js';
 import * as competitors from '../services/competitors.js';
@@ -416,6 +417,14 @@ export async function apiRoutes(app: FastifyInstance) {
 
   // ---------------- Uploads ----------------
   app.get('/uploads', async () => media.listUploads());
+  // Posting media: import from Google Drive / Dropbox / URL, one-time upload links, status
+  app.post('/media/import', async (req) => {
+    const b = body(req);
+    const r = await postMedia.startImport(String(b.url ?? ''), { filename: b.filename, keep: !!b.keep });
+    return postMedia.present(await postMedia.waitForMedia(r.id, Math.min(Number(b.wait_seconds ?? 30), 120)));
+  });
+  app.post('/media/upload-link', async (req) => postMedia.createUploadLink(body(req)));
+  app.get('/media/:id', async (req) => postMedia.getMedia(id(req)));
   app.post('/uploads', async (req) => {
     const file = await (req as any).file();
     if (!file) throw new HttpError(400, 'No file');

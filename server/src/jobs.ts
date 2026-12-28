@@ -126,6 +126,11 @@ async function recoverStale() {
   await sql`UPDATE jobs SET status = 'failed', finished_at = now(), last_error = 'worker stopped while running' WHERE status = 'running' AND locked_at < now() - interval '10 minutes'`;
 }
 
+/** True when this process runs the background worker (so waiting for a job makes sense). */
+export function workerRunning() {
+  return running && !stopped;
+}
+
 export function startWorker() {
   if (running) return;
   running = true;

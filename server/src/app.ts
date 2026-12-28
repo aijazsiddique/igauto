@@ -16,6 +16,7 @@ import { GraphError } from './graph.js';
 import { publicRoutes } from './routes/public.js';
 import { apiRoutes } from './routes/api.js';
 import { mcpRoutes } from './mcp.js';
+import { uploadRoutes } from './routes/upload.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -92,6 +93,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(publicRoutes);
   await app.register(apiRoutes, { prefix: '/api/v1' });
   await app.register(mcpRoutes);
+  await app.register(uploadRoutes);
 
   // Uploaded media must be publicly reachable for Instagram to fetch it
   fs.mkdirSync(config.uploadDir, { recursive: true });
@@ -101,6 +103,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     decorateReply: false,
     index: false,
     list: false,
+    dotfiles: 'deny', // .tmp holds unfinished uploads
     maxAge: '7d',
   });
 

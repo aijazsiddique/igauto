@@ -152,14 +152,14 @@ function PostEditor({ onClose }: { onClose: () => void }) {
       <div className="space-y-2 mb-1">
         {urls.map((u, i) => (
           <div key={i} className="flex gap-2">
-            <input className="input" placeholder="https://… public JPEG or MP4 link" value={u} onChange={(e) => setUrls(urls.map((x, j) => (j === i ? e.target.value : x)))} />
+            <input className="input" placeholder="https://… public link, Google Drive or Dropbox share link" value={u} onChange={(e) => setUrls(urls.map((x, j) => (j === i ? e.target.value : x)))} />
             <UploadButton accept={accept} label="" onUploaded={(url) => setUrls(urls.map((x, j) => (j === i ? url : x)))} />
             {multi && urls.length > 2 && <button className="btn-ghost btn-sm" onClick={() => setUrls(urls.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={13} /></button>}
           </div>
         ))}
         {multi && urls.length < 10 && <button className="btn-ghost btn-sm text-accent-2" onClick={() => setUrls([...urls, ''])}><Plus size={13} /> Add item</button>}
       </div>
-      <p className="text-[11px] text-muted mb-4">Instagram downloads the file from this link, so it must be public. Photos must be JPEG. Reels: MP4, 3 to 90 seconds, 9:16 recommended.</p>
+      <p className="text-[11px] text-muted mb-4">Upload here, or paste a public link. Google Drive and Dropbox share links work too (Drive: share as "Anyone with the link"): igauto downloads the file, checks it and fixes the format when it can. Reels: 3 seconds to 15 minutes, up to 300 MB, 9:16 recommended. Feed photos: between 4:5 and 1.91:1.</p>
       {!type.startsWith('story') && (
         <Field label="Caption"><textarea className="input" rows={4} maxLength={2200} value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Write a caption… #hashtags @mentions" /></Field>
       )}

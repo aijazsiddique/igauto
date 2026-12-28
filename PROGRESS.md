@@ -81,3 +81,14 @@ Dev: `npm run dev:server` + `npm run dev:web`.
   reels refuse follows/profile_visits/profile_activity; feed posts give them. facebook_views/crossposted_views answer "Fatal" when not shared to Facebook.
   Both accounts are under 100 followers, so follower_count, follows_and_unfollows, demographics and online followers are empty for now.
 - Tests 81/81 + jsdom click-through of the new screens (29/29).
+
+## Posting media: MCP upload, upload links, Google Drive / Dropbox import (2026-12-28)
+- Aijaz: media can't be posted through MCP without a public link, and Google Drive links fail. Cause: a Drive share link
+  opens Drive's web page (HTML), not the file, so Instagram's download fails.
+- Migration 011 (media_files status/source/probe/warnings/auto_delete; media_upload_sessions; scheduled_posts.media_ids).
+  Services mediaPrep.ts (share links, safe download with redirects checked, sniffing, ffprobe, ffmpeg fixes, Instagram rules
+  per post type) and postMedia.ts (base64 + chunked upload, upload links, import job, prepare job, post media resolution,
+  cleanup job). Route PUT/POST/GET /upload/:token. Dockerfile installs ffmpeg.
+- MCP: upload_media, create_upload_link, import_media_from_url, get_uploaded_media, list_uploaded_media,
+  delete_uploaded_media; schedule_post takes media_ids and Drive/Dropbox links. /mcp body limit 16 MB.
+- Tests: server/test/media.test.ts (12) with ffmpeg-made fixtures and a local file server.

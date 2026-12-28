@@ -11,6 +11,7 @@ import './services/pinterest.js';
 import './services/pinterestTrends.js';
 import './services/pinterestAnalytics.js';
 import './services/postInsights.js';
+import './services/postMedia.js';
 
 registerJob('maintenance.daily', async () => {
   await cleanupSessions();
@@ -40,6 +41,7 @@ async function main() {
     await enqueue('pinterest.refresh_tokens', {}, { delayMs: 6 * 60_000, dedupeKey: 'pinterest.refresh_tokens' });
     await enqueue('pinterest.trends.tick', {}, { delayMs: 90_000, dedupeKey: 'pinterest.trends.tick' });
     await enqueue('post_insights.tick', {}, { delayMs: 3 * 60_000, dedupeKey: 'post_insights.tick' });
+    await enqueue('media.cleanup', {}, { delayMs: 4 * 60_000, dedupeKey: 'media.cleanup' });
     await enqueue('pinterest.analytics.tick', {}, { delayMs: 10 * 60_000, dedupeKey: 'pinterest.analytics.tick' });
   }
   logger.info({ url: config.publicUrl }, 'igauto started');

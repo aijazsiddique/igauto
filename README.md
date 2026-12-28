@@ -18,7 +18,7 @@ It uses only Meta's official **Instagram API with Instagram Login** (graph.insta
 - **Comments**: live feed from webhooks, browse by post, reply, hide/unhide, delete.
 - **Analytics**: messages, comments, triggers, clicks, new contacts per day, top automations, plus Instagram account insights (reach, views, profile views, interactions, follower growth).
 - **Outgoing webhooks** (n8n, Make, Zapier…) for message/comment/contact/flow/post events, HMAC-signed.
-- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 87 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, competitor tracker, AI assistant, Reel scripts, sales, giveaways, A/B tests, Pinterest, plus `get_flow_guide` documentation.
+- **REST API** `/api/v1` and **MCP server** `/mcp` (Streamable HTTP, stateless) with per-key bearer auth. 97 MCP tools: accounts, insights, media, comments, inbox, contacts, tags, fields, flows, automations, broadcasts, publishing, analytics, competitor tracker, AI assistant, Reel scripts, sales, giveaways, A/B tests, Pinterest, plus `get_flow_guide` documentation.
 - **Competitor outlier tracker** (Competitors page): pick a niche and how many competitor pages to track. igauto finds pages (Apify) or uses usernames you add, reads their latest posts on the days and hour you choose, and flags outlier posts: views (Reels/videos) or likes + comments at least N times (default 3) that page's median. Every post is saved with caption, hashtags, mentions, counts, permalink and media links.
 - **Client workspaces** (Settings → Workspaces): each client gets their own Instagram accounts, contacts, automations, flows, AI assistant, products, payment secrets and API keys. Client logins see only their workspace; the owner switches between workspaces in the sidebar. Apify use can be allowed per workspace. The Meta app is shared.
 - **AI providers** (Settings → AI providers): OpenAI, OpenRouter, Anthropic (Claude), and any OpenAI-compatible or Anthropic-compatible API with your own base URL. Keys are encrypted; you pick the model per provider (model list loaded from the provider). A Test button checks the key and model. Usage is counted per provider.
@@ -125,6 +125,39 @@ MCP tools: `list_ai_providers`, `get_ai_assistant`, `save_ai_assistant`, `test_a
 - Not in Instagram's API (checked live Dec 28, 2026): follows and profile visits per reel (Instagram refuses them for reels), audience per post,
   view sources (Reels tab, Explore), retention graph.
 - `node dist/server/cli/insights-check.js` prints, read-only, what Instagram gives for each connected account; the test copy runs it on every deploy.
+
+## Posting media: upload through MCP, Google Drive and Dropbox links
+
+Instagram downloads every photo and video from a public URL, and a Google Drive or Dropbox *share* link is a web page,
+not the file, so Instagram can't use it. igauto therefore stores the file itself and gives Instagram its own
+`https://<your domain>/media/...` URL. Ways in:
+
+- `schedule_post` / New post: put a Google Drive or Dropbox share link in `media_urls` (Drive: Share > General access >
+  "Anyone with the link"). igauto downloads it (also big Drive files with the "can't scan for viruses" page) and says
+  clearly when the file isn't public. Plain public file URLs are still passed to Instagram as before.
+- `upload_media` (MCP): the file as base64, up to 8 MB per call; bigger files in chunks (`final=false` gives an
+  `upload_id`, then `upload_id` + `offset` per chunk, `final=true` on the last).
+- `create_upload_link` (MCP) or `POST /api/v1/media/upload-link`: a one-time URL; `curl -T reel.mp4 "<upload_url>"`
+  (PUT or POST, raw body, up to `MAX_MEDIA_MB`, default 300). Best for big videos from scripts, n8n or agents with a shell.
+- `import_media_from_url` (MCP) or `POST /api/v1/media/import`: any public link, Drive or Dropbox.
+
+Each gives a media id for `schedule_post` `media_ids` (`get_uploaded_media`, `list_uploaded_media`,
+`delete_uploaded_media` too). A post can be scheduled while its media is still being processed; it publishes once ready.
+
+Checks and fixes (ffmpeg/ffprobe in the Docker image), from Instagram's IG User Media specs:
+- Photos: JPEG only, 8 MB max, feed photos 4:5 to 1.91:1. PNG/WebP/GIF become JPEG (transparent parts on white),
+  larger than 1440 px wide is scaled down. HEIC is refused with a clear message.
+- Videos: always repackaged as MP4 with the moov atom first (MOV too, no re-encoding). Re-encoded to H.264/AAC
+  only when the codec, pixel format, frame rate (23-60), width (max 1920), bitrate (25 Mbps) or audio is off.
+- Reels 3 s to 15 min, 300 MB; video stories 3 to 60 s, 100 MB. Refused before scheduling when the file breaks a rule.
+
+Clean-up: media uploaded or imported this way is deleted 24 hours after its post is published
+(`MEDIA_KEEP_AFTER_PUBLISH_HOURS`), or after 7 days if no scheduled post uses it (`MEDIA_KEEP_UNUSED_DAYS`);
+`keep=true` keeps it. Files uploaded on the web pages are never deleted automatically. Uploads stop when the disk
+would have less than `MEDIA_MIN_FREE_MB` (1024) free.
+
+Live check on a test server: `MEDIA_CHECK_URLS="<drive link> …" MEDIA_CHECK_ACCOUNT=@name node dist/server/cli/media-check.js`
+imports, then asks Instagram to create a container from igauto's URL and reports its processing status. It never publishes.
 
 ## Pinterest setup
 
