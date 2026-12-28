@@ -202,7 +202,8 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
         const bad = metrics.find((m) => ['follows', 'profile_visits', 'profile_activity', 'navigation'].includes(m));
         if (bad) return json(400, { error: { message: `(#100) metric[${metrics.indexOf(bad)}] must be one of the following values: views, reach, likes`, code: 100 } });
       }
-      if (metrics.some((m) => m === 'facebook_views' || m === 'crossposted_views')) return json(400, { error: { message: 'This media was not shared to Facebook', code: 100 } });
+      if (metrics.some((m) => m === 'facebook_views')) return json(400, { error: { message: 'This media was not shared to Facebook', code: 100 } });
+      if (metrics.some((m) => m === 'crossposted_views')) return json(500, { error: { message: 'Fatal', code: 1 } });
       const base: Record<string, number> = { views: 1000 + (state.extraViews[target] ?? 0), reach: 800, likes: 50, comments: 5, shares: 20, saved: 10, reposts: 2, total_interactions: 87, ig_reels_avg_watch_time: 6500, ig_reels_video_view_total_time: 6500000, reels_skip_rate: 42.5, follows: 4, profile_visits: 12, total_views: 1100, total_likes: 55, total_comments: 6 };
       return json(200, { data: metrics.map((m) => {
         if (query.breakdown) {

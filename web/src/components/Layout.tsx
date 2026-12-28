@@ -2,7 +2,7 @@ import { ReactNode, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  LayoutDashboard, Users2, MessageCircle, Zap, GitBranch, Megaphone, CalendarClock, MessagesSquare, BarChart3, Settings, AtSign, LogOut, Menu, X, Binoculars,
+  LayoutDashboard, Users2, MessageCircle, Zap, GitBranch, Megaphone, CalendarClock, MessagesSquare, BarChart3, TrendingUp, Settings, AtSign, LogOut, Menu, X, Binoculars,
   Bot, Clapperboard, ShoppingBag, Gift, Building2, FlaskConical, Pin,
 } from 'lucide-react';
 import { useWorkspace } from '../lib/workspace';
@@ -24,6 +24,7 @@ const NAV = [
   { to: '/comments', label: 'Comments', icon: MessagesSquare },
   { to: '/posts', label: 'Publishing', icon: CalendarClock },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
+  { to: '/post-insights', label: 'Post insights', icon: TrendingUp },
   { to: '/competitors', label: 'Competitors', icon: Binoculars },
   { to: '/scripts', label: 'Reel scripts', icon: Clapperboard },
   { to: '/pinterest', label: 'Pinterest', icon: Pin },

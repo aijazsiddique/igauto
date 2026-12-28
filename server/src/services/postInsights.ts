@@ -44,7 +44,7 @@ export const POST_METRICS: Record<string, { label: string; unit: Unit; descripti
 
 /** Metrics asked for together in one call, per kind of post */
 const CORE: Record<PostKind, string[]> = {
-  REELS: ['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'reposts', 'total_interactions', 'ig_reels_avg_watch_time', 'ig_reels_video_view_total_time', 'reels_skip_rate', 'follows', 'profile_visits'],
+  REELS: ['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'reposts', 'total_interactions', 'ig_reels_avg_watch_time', 'ig_reels_video_view_total_time', 'reels_skip_rate'],
   FEED: ['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'reposts', 'total_interactions', 'follows', 'profile_visits'],
   STORY: ['views', 'reach', 'shares', 'reposts', 'total_interactions', 'follows', 'profile_visits', 'replies', 'link_clicks'],
 };
@@ -57,6 +57,12 @@ const BREAKDOWN: Record<PostKind, { metric: string; breakdown: string }[]> = {
     { metric: 'navigation', breakdown: 'story_navigation_action_type' },
   ],
 };
+/**
+ * Asked for one by one in the detail view only. Instagram refused follows and profile visits on reels in a live check
+ * (Dec 28, 2026: "does not support the follows metric for this media product type"); they are still asked once per
+ * server start in case Meta adds them, and the refusal is remembered.
+ */
+const PROBE: Record<PostKind, string[]> = { REELS: ['follows', 'profile_visits'], FEED: [], STORY: [] };
 /** Metrics that only exist for some posts (shared to Facebook) or some logins; asked for one by one in the detail view */
 const OPTIONAL: Record<PostKind, string[]> = {
   REELS: ['crossposted_views', 'facebook_views'],
@@ -70,6 +76,12 @@ const FB_LOGIN_ONLY: Record<PostKind, string[]> = {
 };
 
 export const NOT_IN_API = [
+  {
+    metric: 'Follows and profile visits from one reel',
+    available: false,
+    why: 'Instagram gives follows and profile visits for photo/carousel posts and stories, but refuses them for reels ("does not support the follows metric for this media product type").',
+    alternative: 'Account-level follows and unfollows and daily follower count in get_account_insights (Instagram needs 100+ followers), and follows per photo/carousel post.',
+  },
   {
     metric: 'Audience country, gender and age of one post',
     available: false,
@@ -190,7 +202,9 @@ async function fetchMetrics(client: IgClient, mediaId: string, kind: PostKind, m
 }
 
 function noteError(client: IgClient, kind: PostKind, metric: string, err: unknown, res: MetricResult, cache: boolean) {
-  const msg = (err as Error).message ?? String(err);
+  let msg = (err as Error).message ?? String(err);
+  // Instagram answers just "Fatal" for Facebook metrics of posts that were not shared to Facebook
+  if ((metric === 'facebook_views' || metric === 'crossposted_views') && /^fatal$/i.test(msg.trim())) msg = 'Not shared to Facebook (Instagram has no Facebook numbers for this post)';
   res.unavailable[metric] = msg;
   if (cache && isUnsupportedMetricError(err)) unsupported.set(ukey(client.host, kind, metric), `Instagram does not give ${metric} for this kind of post: ${msg}`);
 }
@@ -219,7 +233,7 @@ export async function fetchPostMetrics(client: IgClient, mediaId: string, kind: 
   await fetchMetrics(client, mediaId, kind, CORE[kind], res);
   for (const b of BREAKDOWN[kind]) await fetchBreakdown(client, mediaId, kind, b.metric, b.breakdown, res);
   if (full) {
-    const extra = [...OPTIONAL[kind], ...(client.host === 'facebook' ? FB_LOGIN_ONLY[kind] : [])];
+    const extra = [...PROBE[kind], ...OPTIONAL[kind], ...(client.host === 'facebook' ? FB_LOGIN_ONLY[kind] : [])];
     await pool(extra, 3, async (m) => {
       const one: MetricResult = { values: {}, breakdowns: {}, unavailable: {} };
       // Facebook views fail for posts not shared to Facebook, so these are not remembered as unsupported

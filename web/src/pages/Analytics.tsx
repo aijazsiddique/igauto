@@ -4,6 +4,7 @@ import { api, qs, TRIGGER_LABELS } from '../lib/api';
 import { useAccounts } from '../lib/account';
 import { Empty, Loading, PageHeader } from '../components/ui';
 import { PinterestSummaryCard } from './PinterestInsights';
+import { InstagramInsightsSection } from './InstagramInsights';
 
 export function MiniBars({ data, keys }: { data: any[]; keys: { key: string; color: string; label: string }[] }) {
   const values = data.flatMap((d) => keys.map((k) => Number(d[k.key] ?? 0)));
@@ -38,26 +39,12 @@ export function MiniBars({ data, keys }: { data: any[]; keys: { key: string; col
   );
 }
 
-const METRIC_LABELS: Record<string, string> = {
-  reach: 'Accounts reached',
-  views: 'Views',
-  profile_views: 'Profile views',
-  accounts_engaged: 'Accounts engaged',
-  total_interactions: 'Interactions',
-  likes: 'Likes',
-  comments: 'Comments',
-  shares: 'Shares',
-  saves: 'Saves',
-  follows_and_unfollows: 'Follows',
-  website_clicks: 'Website taps',
-};
 
 export function AnalyticsPage() {
   const { accountId, current, accounts } = useAccounts();
   const [days, setDays] = useState(30);
   const overview = useQuery({ queryKey: ['overview', accountId, days], queryFn: () => api.get(`/analytics/overview${qs({ account_id: accountId, days })}`) });
   const igId = accountId || accounts[0]?.id;
-  const ins = useQuery({ queryKey: ['insights', igId], queryFn: () => api.get(`/accounts/${igId}/insights`), enabled: !!igId, retry: false });
 
   return (
     <div>
@@ -81,7 +68,7 @@ export function AnalyticsPage() {
             <div className="font-semibold mb-4">Messages and automations</div>
             <MiniBars data={overview.data?.daily ?? []} keys={[{ key: 'received', color: '#16161a', label: 'In' }, { key: 'sent', color: '#ff5a36', label: 'Out' }, { key: 'triggered', color: '#f6ad55', label: 'Triggered' }]} />
           </div>
-          <div className="grid md:grid-cols-2 gap-4">
+          <div className="grid gap-4">
             <div className="card">
               <div className="px-5 pt-4 pb-2 font-semibold">Automations</div>
               <table className="w-full">
@@ -93,32 +80,8 @@ export function AnalyticsPage() {
                 </tbody>
               </table>
             </div>
-            <div className="card p-5">
-              <div className="font-semibold mb-1">Instagram insights {current ? `· @${current.username}` : accounts[0] ? `· @${accounts[0].username}` : ''}</div>
-              <div className="text-xs text-muted mb-4">Last {ins.data?.days ?? 28} days, from Instagram.</div>
-              {!igId ? (
-                <Empty title="No account connected" />
-              ) : ins.isLoading ? (
-                <Loading />
-              ) : ins.error ? (
-                <p className="text-sm text-bad">{(ins.error as Error).message}</p>
-              ) : (
-                <>
-                  <div className="grid grid-cols-2 gap-3">
-                    {Object.entries(ins.data.totals as Record<string, number | null>).filter(([, v]) => v !== null).map(([k, v]) => (
-                      <div key={k} className="border border-line rounded-lg p-3">
-                        <div className="text-xs text-muted">{METRIC_LABELS[k] ?? k}</div>
-                        <div className="text-lg font-semibold tabular-nums">{Number(v).toLocaleString()}</div>
-                      </div>
-                    ))}
-                  </div>
-                  {Object.keys(ins.data.errors ?? {}).length > 0 && (
-                    <p className="text-[11px] text-muted mt-3">Not available for this account: {Object.keys(ins.data.errors).join(', ')}</p>
-                  )}
-                </>
-              )}
-            </div>
           </div>
+          {igId && <InstagramInsightsSection accountId={igId} username={current?.username ?? accounts[0]?.username} days={days} />}
         </div>
       )}
     </div>

@@ -72,3 +72,12 @@ Dev: `npm run dev:server` + `npm run dev:web`.
 - Migration 009 (scheduled_posts.is_ai_generated, ai_label_confirmed). After publishing, igauto reads `is_ai_generated` back from the media and stores it (badge "AI label ✓" or "AI label missing").
 - UI: "AI label" switch in New post (off by default). MCP schedule_post takes `is_ai_generated`.
 - Tests: 73/73 (new e2e test for image off, reel on, carousel parent only, story on, MCP). jsdom click-through of the New post switch against a local copy with fake Instagram: 7/7.
+
+## Insights: every post and account metric (2026-12-28)
+- Aijaz's ask: post-level metrics missing in MCP (skip rate, avg watch time, views per hour, audience, share/like rate, follows per reel, view sources), then "all post and account metrics, in frontend and MCP".
+- Migration 010 (tracked_media, media_insight_snapshots, ig_accounts.post_tracking/media_checked_at). Services postInsights.ts (new), insights.ts (account + audience).
+- UI: Post insights page (/post-insights), Analytics > Instagram Account / Audience. MCP: get_media_insights (expanded), list_post_insights, get_post_timeline, set_post_tracking, get_account_insights (expanded), get_audience_insights.
+- Live check on the test copy (read-only, @moneydatesclub and @aijaz3277, Unified login): reels give avg watch time (ms), total watch time, skip rate (%), reposts, total_*;
+  reels refuse follows/profile_visits/profile_activity; feed posts give them. facebook_views/crossposted_views answer "Fatal" when not shared to Facebook.
+  Both accounts are under 100 followers, so follower_count, follows_and_unfollows, demographics and online followers are empty for now.
+- Tests 81/81 + jsdom click-through of the new screens (29/29).

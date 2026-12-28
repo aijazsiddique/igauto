@@ -110,6 +110,22 @@ MCP tools: `list_ai_providers`, `get_ai_assistant`, `save_ai_assistant`, `test_a
 `get_sales_summary`, `create_giveaway`, `draw_giveaway`, `list_giveaways`, `list_ab_tests`, `get_ab_test`, `create_ab_test`,
 `update_ab_test`, `pause_ab_test`, `end_ab_test`, `delete_ab_test`. An API key only reaches its own workspace.
 
+## Instagram insights (posts and account)
+
+- **Post insights page** and MCP `get_media_insights`, `list_post_insights`: every metric Instagram gives per post.
+  Reels: views, reach, likes, comments, shares, saves, reposts, interactions, average watch time, total watch time, skip rate (first 3 s).
+  Photo/carousel posts: the same counts plus follows, profile visits and profile actions (bio link, email...). Stories: plus replies, link taps, navigation.
+  Unified login also gives views/likes/comments including ads (`total_*`). Rates are worked out from these (like, share, save, comment, follow per 1000 views, engagement by reach, hold rate).
+- **Views over time** (`get_post_timeline`): igauto saves each recent post's numbers hourly for the first 48 hours, every 6 hours until day 7, daily until day 30
+  (job `post_insights.tick`, tables `tracked_media` and `media_insight_snapshots`). Gives views per hour and views after 1h/2h/3h/6h/12h/24h/48h/72h/7d/14d/30d.
+  Turn it off per account on the Post insights page or with `set_post_tracking`.
+- **Account** (`get_account_insights`, Analytics): reach, views, accounts engaged, interactions, likes, comments, saves, shares, replies, reposts, follows and unfollows,
+  profile link taps, profile views; split by content type and by followers vs non-followers; daily reach and follower count.
+- **Audience** (`get_audience_insights`, Analytics > Audience): followers and engaged accounts by age, gender, country, city; followers online by hour. Needs 100+ followers / engagements.
+- Not in Instagram's API (checked live Dec 28, 2026): follows and profile visits per reel (Instagram refuses them for reels), audience per post,
+  view sources (Reels tab, Explore), retention graph.
+- `node dist/server/cli/insights-check.js` prints, read-only, what Instagram gives for each connected account; the test copy runs it on every deploy.
+
 ## Pinterest setup
 
 1. Create an app on https://developers.pinterest.com (My apps > Connect app). Pinterest asks for a privacy policy URL: use `https://YOUR-DOMAIN/privacy` (terms: `/terms`).

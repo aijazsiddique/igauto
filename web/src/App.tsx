@@ -17,6 +17,7 @@ import { BroadcastsPage } from './pages/Broadcasts';
 import { PostsPage } from './pages/Posts';
 import { CommentsPage } from './pages/Comments';
 import { AnalyticsPage } from './pages/Analytics';
+import { PostInsightsPage } from './pages/PostInsights';
 import { SettingsPage } from './pages/Settings';
 import { CompetitorsPage } from './pages/Competitors';
 import { AiAssistantPage } from './pages/AiAssistant';
@@ -74,6 +75,7 @@ export function App() {
           <Route path="/posts" element={<PostsPage />} />
           <Route path="/comments" element={<CommentsPage />} />
           <Route path="/analytics" element={<AnalyticsPage />} />
+          <Route path="/post-insights" element={<PostInsightsPage />} />
           <Route path="/competitors" element={<CompetitorsPage />} />
           <Route path="/scripts" element={<ScriptsPage />} />
           <Route path="/pinterest" element={<PinterestPage />} />

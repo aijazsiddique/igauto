@@ -125,7 +125,8 @@ test('reel insights: every metric, rates, unsupported metrics learned, not-in-AP
   assert.equal(d.metrics.follows, undefined);
   assert.equal(d.derived.follows_per_1000_views, null);
   assert.match(d.unavailable.facebook_views, /Facebook/);
-  assert.equal(d.not_in_api.length, 3);
+  assert.match(d.unavailable.crossposted_views, /Not shared to Facebook/);
+  assert.equal(d.not_in_api.length, 4);
   assert.match(JSON.stringify(d.not_in_api), /Explore/);
   // timeline started with this first snapshot
   assert.equal(d.timeline.points.length, 1);
