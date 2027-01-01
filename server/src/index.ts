@@ -12,6 +12,11 @@ import './services/pinterestTrends.js';
 import './services/pinterestAnalytics.js';
 import './services/postInsights.js';
 import './services/postMedia.js';
+import './services/tiktok.js';
+import './services/tiktokPosts.js';
+import './services/tiktokInsights.js';
+import './services/tiktokComments.js';
+import './services/tiktokWebhooks.js';
 
 registerJob('maintenance.daily', async () => {
   await cleanupSessions();
@@ -43,6 +48,9 @@ async function main() {
     await enqueue('post_insights.tick', {}, { delayMs: 3 * 60_000, dedupeKey: 'post_insights.tick' });
     await enqueue('media.cleanup', {}, { delayMs: 4 * 60_000, dedupeKey: 'media.cleanup' });
     await enqueue('pinterest.analytics.tick', {}, { delayMs: 10 * 60_000, dedupeKey: 'pinterest.analytics.tick' });
+    await enqueue('tiktok.refresh_tokens', {}, { delayMs: 7 * 60_000, dedupeKey: 'tiktok.refresh_tokens' });
+    await enqueue('tiktok.insights.tick', {}, { delayMs: 12 * 60_000, dedupeKey: 'tiktok.insights.tick' });
+    await enqueue('tiktok.comments.poll', {}, { delayMs: 8 * 60_000, dedupeKey: 'tiktok.comments.poll' });
   }
   logger.info({ url: config.publicUrl }, 'igauto started');
   if (config.setupCode) {

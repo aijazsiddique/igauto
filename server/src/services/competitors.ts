@@ -23,7 +23,7 @@ export const USERNAME_RE = /^[a-z0-9._]{1,30}$/;
 
 export function normalizeUsername(raw: string): string | null {
   let u = String(raw ?? '').trim();
-  const m = u.match(/instagram\.com\/([A-Za-z0-9._]+)/i);
+  const m = u.match(/instagram\.com\/([A-Za-z0-9._]+)/i) ?? u.match(/tiktok\.com\/@([A-Za-z0-9._]+)/i);
   if (m) u = m[1]!;
   u = u.replace(/^@/, '').replace(/\/+$/, '').toLowerCase();
   return USERNAME_RE.test(u) && !/^\.|\.$|\.\./.test(u) ? u : null;
@@ -59,6 +59,8 @@ export const nicheInput = z.object({
   min_post_age_hours: z.coerce.number().int().min(0).max(720).optional(),
   source_account_id: z.string().uuid().nullable().optional(),
   active: z.boolean().optional(),
+  /** instagram (default) or tiktok; fixed once the niche exists */
+  platform: z.enum(['instagram', 'tiktok']).optional(),
 });
 export type NicheInput = z.input<typeof nicheInput>;
 
@@ -86,6 +88,7 @@ export interface NicheRow {
   scan_message: string | null;
   last_scan_at: Date | null;
   next_scan_at: Date | null;
+  platform: 'instagram' | 'tiktok';
 }
 
 interface CompetitorRow {
@@ -156,6 +159,8 @@ async function checkSourceAccount(id: string | null | undefined) {
 
 export async function createNiche(input: NicheInput, opts: { discover?: boolean; usernames?: string[]; trigger?: string } = {}) {
   const v = nicheInput.parse(input);
+  const platform = v.platform ?? 'instagram';
+  if (platform === 'tiktok') v.source_account_id = null; // TikTok pages are read through Apify only
   await checkSourceAccount(v.source_account_id);
   const keywords = v.keywords?.length ? v.keywords : [v.name];
   const days = [...new Set(v.scan_days ?? [1, 4])].sort();
@@ -164,10 +169,10 @@ export async function createNiche(input: NicheInput, opts: { discover?: boolean;
   if (v.max_followers != null && v.max_followers < (v.min_followers ?? 1000)) throw new HttpError(400, 'Max followers must be above min followers');
   const [n] = await sql<NicheRow[]>`
     INSERT INTO competitor_niches (workspace_id, name, keywords, hashtags, target_count, min_followers, max_followers, scan_days, scan_hour, timezone,
-      posts_per_scan, outlier_threshold, min_post_age_hours, source_account_id, active, next_scan_at)
+      posts_per_scan, outlier_threshold, min_post_age_hours, source_account_id, active, next_scan_at, platform)
     VALUES (${requireWs()}, ${v.name}, ${keywords}, ${v.hashtags ?? []}, ${v.target_count ?? 10}, ${v.min_followers ?? 1000}, ${v.max_followers ?? null},
       ${days}, ${hour}, ${tz}, ${v.posts_per_scan ?? 30}, ${v.outlier_threshold ?? 3}, ${v.min_post_age_hours ?? 24},
-      ${v.source_account_id ?? null}, ${v.active ?? true}, ${nextScanTime(days, hour, tz)})
+      ${v.source_account_id ?? null}, ${v.active ?? true}, ${nextScanTime(days, hour, tz)}, ${platform})
     RETURNING *`;
   if (opts.usernames?.length) await addCompetitors(n!.id, opts.usernames, 'manual');
   if (opts.discover !== false) await requestDiscovery(n!.id, opts.trigger ?? 'manual');
@@ -177,6 +182,8 @@ export async function createNiche(input: NicheInput, opts: { discover?: boolean;
 export async function updateNiche(id: string, input: Partial<NicheInput>) {
   const cur = await getNiche(id);
   const v = nicheInput.partial().parse(input);
+  if (v.platform && v.platform !== cur.platform) throw new HttpError(400, `This niche tracks ${cur.platform === 'tiktok' ? 'TikTok' : 'Instagram'} pages. Make a new niche for the other platform.`);
+  if (cur.platform === 'tiktok' && v.source_account_id) throw new HttpError(400, 'TikTok niches do not use an Instagram account');
   await checkSourceAccount(v.source_account_id);
   const days = v.scan_days ? [...new Set(v.scan_days)].sort() : cur.scan_days;
   const hour = v.scan_hour ?? cur.scan_hour;
@@ -239,10 +246,18 @@ export async function listCompetitors(nicheId: string) {
     ORDER BY (c.status = 'paused'), c.followers_count DESC NULLS LAST, c.created_at`;
 }
 
+async function ownUsernames(platform: string) {
+  const rows =
+    platform === 'tiktok'
+      ? await sql<{ u: string }[]>`SELECT lower(username) AS u FROM tiktok_accounts`
+      : await sql<{ u: string }[]>`SELECT lower(username) AS u FROM ig_accounts`;
+  return new Set(rows.map((r) => r.u));
+}
+
 /** Add pages by username or profile link. Returns which were added, already there, or invalid. */
 export async function addCompetitors(nicheId: string, raw: string[], source = 'manual') {
-  await getNiche(nicheId);
-  const own = new Set((await sql<{ u: string }[]>`SELECT lower(username) AS u FROM ig_accounts`).map((r) => r.u));
+  const niche = await getNiche(nicheId);
+  const own = await ownUsernames(niche.platform);
   const added: string[] = [];
   const existing: string[] = [];
   const invalid: string[] = [];
@@ -312,7 +327,7 @@ export async function listPosts(opts: {
   const sinceDays = opts.sinceDays && opts.sinceDays > 0 ? Math.min(opts.sinceDays, 3650) : null;
   const order = SORTS[opts.sort ?? 'score'] ?? SORTS.score!;
   return sql`
-    SELECT p.id, p.niche_id, n.name AS niche, p.competitor_id, c.username, c.followers_count AS competitor_followers,
+    SELECT p.id, p.niche_id, n.name AS niche, n.platform, p.competitor_id, c.username, c.followers_count AS competitor_followers,
       p.permalink, p.shortcode, p.media_type, p.product_type, p.caption, p.hashtags, p.mentions, p.posted_at,
       p.like_count, p.comments_count, p.view_count, p.engagement, p.engagement_rate, p.metric, p.outlier_score,
       p.is_outlier, p.outlier_since, p.media_url, p.thumbnail_url, p.data_source, p.first_seen_at, p.updated_at
@@ -637,6 +652,7 @@ async function finishScanRow(id: string, s: Record<string, unknown>) {
 
 export async function runDiscovery(nicheId: string, trigger = 'manual') {
   const n = await getNiche(nicheId);
+  if (n.platform === 'tiktok') return runTikTokDiscovery(n, trigger);
   const scanId = await startScanRow(nicheId, 'discovery', trigger);
   await sql`UPDATE competitor_niches SET discovery_status = 'running', discovery_message = NULL WHERE id = ${nicheId}`;
   const stats = { status: 'done', profiles_checked: 0, competitors_added: 0, official_calls: 0, apify_runs: 0, apify_cost_usd: 0, message: '' as string };
@@ -820,6 +836,7 @@ export async function requestScan(nicheId: string, trigger = 'manual', opts: { d
 
 export async function runScan(nicheId: string, trigger = 'manual', onlyIds: string[] | null = null) {
   const n = await getNiche(nicheId);
+  if (n.platform === 'tiktok') return runTikTokScan(n, trigger, onlyIds);
   const scanId = await startScanRow(nicheId, 'scan', trigger);
   await sql`UPDATE competitor_niches SET scan_status = 'running', scan_message = NULL WHERE id = ${nicheId}`;
   const stats = { status: 'done', profiles_checked: 0, posts_saved: 0, outliers_found: 0, official_calls: 0, apify_runs: 0, apify_cost_usd: 0, message: '' };
@@ -1012,3 +1029,232 @@ registerJob('competitors.tick', async () => {
     await enqueue('competitors.tick', {}, { delayMs: 10 * 60_000, dedupeKey: 'competitors.tick' });
   }
 });
+
+// ---------------------------------------------------------------- TikTok (Apify only: TikTok has no official API for other accounts)
+
+function ttProfile(a: any): ProfileData {
+  return {
+    ig_user_id: a?.id ? String(a.id) : null,
+    name: a?.nickName ?? a?.nickname ?? null,
+    biography: a?.signature ?? null,
+    website: a?.bioLink ?? null,
+    profile_picture_url: a?.avatar ?? a?.originalAvatarUrl ?? null,
+    followers_count: intOrNull(a?.fans ?? a?.followerCount),
+    follows_count: intOrNull(a?.following ?? a?.followingCount),
+    media_count: intOrNull(a?.video ?? a?.videoCount),
+    is_business: a?.commerceUserInfo?.commerceUser ?? null,
+    category: a?.commerceUserInfo?.category ?? null,
+    is_private: !!a?.privateAccount,
+  };
+}
+
+export function ttPost(p: any): PostData | null {
+  const id = p?.id ? String(p.id) : null;
+  if (!id) return null;
+  const user = p.authorMeta?.name ?? null;
+  const tags = Array.isArray(p.hashtags) ? p.hashtags.map((h: any) => String(h?.name ?? h).toLowerCase()).filter(Boolean) : undefined;
+  const mentions = Array.isArray(p.mentions) ? p.mentions.map((m: any) => String(m?.username ?? m).replace(/^@/, '').toLowerCase()).filter(Boolean) : undefined;
+  const posted = p.createTimeISO ?? (p.createTime ? new Date(Number(p.createTime) * 1000).toISOString() : null);
+  return {
+    key: id,
+    shortcode: null,
+    permalink: p.webVideoUrl ?? (user ? `https://www.tiktok.com/@${user}/video/${id}` : null),
+    media_type: p.isSlideshow ? 'PHOTO' : 'VIDEO',
+    product_type: 'TIKTOK',
+    caption: p.text ?? null,
+    posted_at: posted,
+    like_count: intOrNull(p.diggCount),
+    comments_count: intOrNull(p.commentCount),
+    view_count: intOrNull(p.playCount),
+    media_url: null,
+    thumbnail_url: p.videoMeta?.coverUrl ?? p.covers?.default ?? null,
+    raw: { id, shares: intOrNull(p.shareCount), saves: intOrNull(p.collectCount), duration: p.videoMeta?.duration ?? null, music: p.musicMeta?.musicName ?? null, is_pinned: !!p.isPinned, hashtags: tags ?? [], mentions: mentions ?? [] },
+  };
+}
+
+async function runTikTokDiscovery(n: NicheRow, trigger: string) {
+  const nicheId = n.id;
+  const scanId = await startScanRow(nicheId, 'discovery', trigger);
+  await sql`UPDATE competitor_niches SET discovery_status = 'running', discovery_message = NULL WHERE id = ${nicheId}`;
+  const stats = { status: 'done', profiles_checked: 0, competitors_added: 0, official_calls: 0, apify_runs: 0, apify_cost_usd: 0, message: '' as string };
+  try {
+    const [{ have }] = (await sql`SELECT count(*)::int AS have FROM competitors WHERE niche_id = ${nicheId} AND status <> 'paused'`) as any;
+    const needed = n.target_count - have;
+    if (needed <= 0) {
+      stats.message = `Already tracking ${have} of ${n.target_count} pages`;
+      return stats;
+    }
+    let s: apify.ApifySettings;
+    try {
+      s = apify.forTikTok(await apify.requireApify('discovery', n.workspace_id));
+    } catch (err) {
+      if (err instanceof apify.ApifyUnavailable) {
+        stats.status = 'error';
+        stats.message = `Can't search TikTok by niche without Apify: ${err.message}. You can still add TikTok usernames by hand.`;
+        return stats;
+      }
+      throw err;
+    }
+    const known = new Set((await sql<{ u: string }[]>`SELECT lower(username) AS u FROM competitors WHERE niche_id = ${nicheId}`).map((r) => r.u));
+    const own = await ownUsernames('tiktok');
+    const cands = new Map<string, Candidate>();
+    let order = 0;
+    const consider = (it: any, source: string) => {
+      const u = normalizeUsername(String(it?.authorMeta?.name ?? ''));
+      if (!u || known.has(u) || own.has(u)) return;
+      const prof = ttProfile(it.authorMeta);
+      const c = cands.get(u);
+      if (c) {
+        c.hits++;
+        if (prof.followers_count != null) c.profile = prof;
+      } else cands.set(u, { username: u, order: order++, hits: 1, source, profile: prof });
+    };
+    const track = (r: apify.ApifyRunResult) => {
+      stats.apify_runs++;
+      stats.apify_cost_usd += r.costUsd;
+    };
+    // 1) video search by keyword (owners of matching videos), 2) videos under the niche hashtags
+    const perQuery = Math.min(200, Math.max(20, Math.ceil((needed * 4) / Math.max(1, n.keywords.length + n.hashtags.length))));
+    const jobs: { input: Record<string, unknown>; source: string }[] = [
+      ...n.keywords.slice(0, 5).map((kw) => ({ input: { searchQueries: [kw], searchSection: '/video', resultsPerPage: perQuery }, source: 'apify_search' })),
+      ...n.hashtags.slice(0, 5).map((tag) => ({ input: { hashtags: [tag.toLowerCase()], resultsPerPage: perQuery }, source: 'apify_hashtag' })),
+    ];
+    for (const j of jobs) {
+      if (cands.size >= needed * 6) break;
+      try {
+        s = apify.forTikTok(await apify.requireApify('discovery', n.workspace_id));
+      } catch {
+        break;
+      }
+      const r = await apify.runActor(s, { ...j.input, shouldDownloadVideos: false, shouldDownloadCovers: false }, { maxItems: perQuery });
+      track(r);
+      for (const it of r.items) if (!it.error) consider(it, j.source);
+    }
+    const list = [...cands.values()].sort((a, b) => b.hits - a.hits || a.order - b.order);
+    const fits = list.filter((c) => {
+      const f = c.profile?.followers_count;
+      stats.profiles_checked++;
+      return f != null && !c.profile?.is_private && f >= n.min_followers && (n.max_followers == null || f <= n.max_followers);
+    });
+    for (const c of fits.slice(0, needed)) {
+      const [row] = await sql<{ id: string }[]>`
+        INSERT INTO competitors (niche_id, username, source) VALUES (${nicheId}, ${c.username}, ${c.source})
+        ON CONFLICT (niche_id, lower(username)) DO NOTHING RETURNING id`;
+      if (!row) continue;
+      if (c.profile) {
+        await saveProfile(row.id, c.profile, 'apify');
+        await sql`UPDATE competitors SET last_scanned_at = NULL WHERE id = ${row.id}`;
+      }
+      stats.competitors_added++;
+    }
+    const nowHave = have + stats.competitors_added;
+    stats.message =
+      nowHave >= n.target_count
+        ? `Found ${stats.competitors_added} new TikTok pages; tracking ${nowHave} of ${n.target_count}`
+        : `Found ${stats.competitors_added} new TikTok pages; tracking ${nowHave} of ${n.target_count}. Try more keywords or hashtags, a lower minimum follower count, or add usernames by hand.`;
+    if (stats.competitors_added > 0) await requestScan(nicheId, trigger);
+    return stats;
+  } catch (err: any) {
+    stats.status = 'error';
+    stats.message = String(err?.message ?? err).slice(0, 500);
+    logger.warn({ nicheId, err: stats.message }, 'tiktok competitor discovery failed');
+    return stats;
+  } finally {
+    stats.apify_cost_usd = Math.round(stats.apify_cost_usd * 10000) / 10000;
+    await finishScanRow(scanId, stats);
+    await sql`
+      UPDATE competitor_niches SET discovery_status = ${stats.status === 'error' ? 'error' : 'done'}, discovery_message = ${stats.message || null},
+        last_discovery_at = now(), updated_at = now() WHERE id = ${nicheId}`;
+  }
+}
+
+async function runTikTokScan(n: NicheRow, trigger: string, onlyIds: string[] | null) {
+  const nicheId = n.id;
+  const scanId = await startScanRow(nicheId, 'scan', trigger);
+  await sql`UPDATE competitor_niches SET scan_status = 'running', scan_message = NULL WHERE id = ${nicheId}`;
+  const stats = { status: 'done', profiles_checked: 0, posts_saved: 0, outliers_found: 0, official_calls: 0, apify_runs: 0, apify_cost_usd: 0, message: '' };
+  const problems: string[] = [];
+  try {
+    const comps = await sql<CompetitorRow[]>`
+      SELECT id, niche_id, username, followers_count, status FROM competitors
+      WHERE niche_id = ${nicheId} AND status <> 'paused' AND (${onlyIds}::uuid[] IS NULL OR id = ANY(${onlyIds}::uuid[]))
+      ORDER BY last_scanned_at NULLS FIRST, created_at`;
+    if (!comps.length) {
+      stats.message = 'No competitors to scan yet. Add TikTok usernames or run Find competitors.';
+      return stats;
+    }
+    let s: apify.ApifySettings;
+    try {
+      s = apify.forTikTok(await apify.requireApify('scan', n.workspace_id));
+    } catch (err) {
+      if (err instanceof apify.ApifyUnavailable) {
+        stats.status = 'error';
+        stats.message = `TikTok pages can only be read through Apify: ${err.message}`;
+        return stats;
+      }
+      throw err;
+    }
+    // batches keep each run below the per-run cost cap
+    const batchSize = 10;
+    for (let i = 0; i < comps.length; i += batchSize) {
+      const batch = comps.slice(i, i + batchSize);
+      if (i > 0) {
+        try {
+          s = apify.forTikTok(await apify.requireApify('scan', n.workspace_id));
+        } catch (err) {
+          problems.push(`${(err as Error).message}; ${comps.length - i} page(s) were not scanned`);
+          break;
+        }
+      }
+      const max = batch.length * n.posts_per_scan;
+      const r = await apify.runActor(
+        s,
+        { profiles: batch.map((c) => c.username), resultsPerPage: n.posts_per_scan, profileScrapeSections: ['videos'], profileSorting: 'latest', excludePinnedPosts: false, shouldDownloadVideos: false, shouldDownloadCovers: false },
+        { maxItems: max },
+      );
+      stats.apify_runs++;
+      stats.apify_cost_usd += r.costUsd;
+      const byUser = new Map<string, { profile: ProfileData | null; posts: PostData[] }>();
+      for (const it of r.items) {
+        if (it.error) continue;
+        const u = normalizeUsername(String(it.authorMeta?.name ?? it.input ?? ''));
+        if (!u) continue;
+        const e = byUser.get(u) ?? { profile: null, posts: [] };
+        if (it.authorMeta) e.profile = ttProfile(it.authorMeta);
+        const p = ttPost(it);
+        if (p) e.posts.push(p);
+        byUser.set(u, e);
+      }
+      for (const c of batch) {
+        const e = byUser.get(c.username.toLowerCase());
+        if (!e || (!e.posts.length && !e.profile)) {
+          await sql`UPDATE competitors SET status = 'not_found', status_message = 'Apify returned nothing for this TikTok page (private, renamed or removed?)', updated_at = now() WHERE id = ${c.id}`;
+          problems.push(`@${c.username}: not found`);
+          continue;
+        }
+        if (e.profile) await saveProfile(c.id, e.profile, 'apify');
+        const followers = e.profile?.followers_count ?? c.followers_count;
+        // pinned posts are old hits: leave them out so they do not skew the baseline
+        const posts = e.posts.filter((p) => !p.raw?.is_pinned).slice(0, n.posts_per_scan);
+        stats.posts_saved += await savePosts(c, followers, posts, 'apify');
+        stats.profiles_checked++;
+      }
+    }
+    stats.outliers_found = await rescoreNiche(nicheId);
+    if (problems.length && stats.profiles_checked === 0) stats.status = 'error';
+    else if (problems.length) stats.status = 'partial';
+    stats.message = [`Scanned ${stats.profiles_checked} of ${comps.length} TikTok pages, ${stats.outliers_found} outlier posts`, ...problems].join('. ').slice(0, 1000);
+    return stats;
+  } catch (err: any) {
+    stats.status = 'error';
+    stats.message = String(err?.message ?? err).slice(0, 500);
+    logger.warn({ nicheId, err: stats.message }, 'tiktok competitor scan failed');
+    return stats;
+  } finally {
+    stats.apify_cost_usd = Math.round(stats.apify_cost_usd * 10000) / 10000;
+    await finishScanRow(scanId, stats);
+    await sql`
+      UPDATE competitor_niches SET scan_status = ${stats.status === 'error' ? 'error' : 'done'}, scan_message = ${stats.message || null},
+        last_scan_at = now(), updated_at = now() WHERE id = ${nicheId}`;
+  }
+}

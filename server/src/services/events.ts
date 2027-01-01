@@ -34,6 +34,12 @@ export const OUTGOING_EVENT_TYPES = [
   'pin.failed',
   'pinterest.token_error',
   'pinterest.trends_captured',
+  'tiktok.post_published',
+  'tiktok.post_failed',
+  'tiktok.first_comment_posted',
+  'tiktok.comment',
+  'tiktok.comment_replied',
+  'tiktok.token_error',
 ] as const;
 
 export interface EventInput {

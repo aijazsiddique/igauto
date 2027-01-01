@@ -30,6 +30,7 @@ import * as giveaways from '../services/giveaways.js';
 import * as workspaces from '../services/workspaces.js';
 import * as abtests from '../services/abtests.js';
 import { pinterestApiRoutes } from './pinterest.js';
+import { tiktokApiRoutes } from './tiktok.js';
 import { RequestContext, accountInWs, inWs, mainWorkspaceId, requireWs, runWithContext } from '../context.js';
 
 export type Principal =
@@ -125,6 +126,7 @@ export async function apiRoutes(app: FastifyInstance) {
   const isClient = (req: FastifyRequest) => req.principal?.kind !== 'user' || !!req.principal.workspaceId;
 
   pinterestApiRoutes(app, { ownerOnly, isClient });
+  tiktokApiRoutes(app, { ownerOnly, isClient });
 
   // ---------------- Settings ----------------
   app.get('/settings', async (req) => {
@@ -500,7 +502,7 @@ export async function apiRoutes(app: FastifyInstance) {
       if (t && !/^[A-Za-z0-9_-]{20,120}$/.test(t)) throw new HttpError(400, 'That does not look like an Apify API token (Settings > API & Integrations in Apify)');
       patch.token = t || null;
     }
-    for (const k of ['actorId', 'maxChargePerRunUsd', 'monthlyBudgetUsd', 'useForDiscovery', 'useForScanFallback']) {
+    for (const k of ['actorId', 'tiktokActorId', 'maxChargePerRunUsd', 'monthlyBudgetUsd', 'useForDiscovery', 'useForScanFallback']) {
       const snake = k.replace(/[A-Z]/g, (m) => '_' + m.toLowerCase());
       if (b[k] !== undefined) patch[k] = b[k];
       else if (b[snake] !== undefined) patch[k] = b[snake];

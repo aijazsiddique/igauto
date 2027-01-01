@@ -31,6 +31,10 @@ import { AI_DISCLOSURES } from './services/pinterest.js';
 import * as pinTrends from './services/pinterestTrends.js';
 import * as pinAnalytics from './services/pinterestAnalytics.js';
 import * as pinAi from './services/pinterestAi.js';
+import * as tiktok from './services/tiktok.js';
+import * as ttPosts from './services/tiktokPosts.js';
+import * as ttInsights from './services/tiktokInsights.js';
+import * as ttComments from './services/tiktokComments.js';
 import { FEATURED_INTERESTS, FEATURED_REGIONS, TREND_AGES, TREND_GENDERS, TREND_INTERESTS, TREND_REGIONS, TREND_TYPES } from './pinterestApi.js';
 
 export const FLOW_GUIDE = `
@@ -139,7 +143,7 @@ export function buildMcpServer(): McpServer {
     { name: 'igauto', version: '1.0.0' },
     {
       instructions:
-        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window. For content research, the competitor tracker tools (list_competitor_niches, list_competitors, get_outlier_posts) return competitor pages of a niche and their outlier posts with links. Pinterest: research_pinterest_trends and the trend tracker tools find rising search keywords, write_pin_copy drafts Pin titles and descriptions, schedule_pin publishes or schedules Pins, get_pinterest_analytics reports results.',
+        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window. For content research, the competitor tracker tools (list_competitor_niches, list_competitors, get_outlier_posts) return competitor pages of a niche and their outlier posts with links. Pinterest: research_pinterest_trends and the trend tracker tools find rising search keywords, write_pin_copy drafts Pin titles and descriptions, schedule_pin publishes or schedules Pins, get_pinterest_analytics reports results. TikTok: schedule_tiktok_post publishes videos and photo posts, get_tiktok_account_insights and list_tiktok_video_insights report results, the tiktok comment and auto-reply tools manage comments (TikTok has no DM API for this kind of app), and competitor niches with platform "tiktok" track TikTok pages through Apify.',
     },
   );
   const t = server.registerTool.bind(server) as any;
@@ -288,9 +292,10 @@ export function buildMcpServer(): McpServer {
   t('list_competitor_niches', { description: 'Competitor niches being tracked, with how many pages and outlier posts each has, scan days and when the next scan runs.', inputSchema: {} },
     wrap(async () => competitors.listNiches()));
   t('create_competitor_niche', {
-    description: 'Start tracking a niche. igauto finds target_count competitor pages (needs Apify set up in Settings; Meta\'s API cannot search by niche) and/or uses the usernames you give, then scans them on scan_days. Scanning uses Meta\'s official Business Discovery API first.',
+    description: 'Start tracking a niche on Instagram (default) or TikTok. igauto finds target_count competitor pages (needs Apify set up in Settings; neither Meta\'s nor TikTok\'s API can search by niche) and/or uses the usernames you give, then scans them on scan_days. Instagram scans use Meta\'s official Business Discovery API first; TikTok pages are read through Apify only (TikTok has no official API for other accounts).',
     inputSchema: {
       name: z.string().describe('Niche, e.g. "couples budgeting"'),
+      platform: z.enum(['instagram', 'tiktok']).optional().describe('Which platform\'s pages to track (default instagram). A niche tracks one platform.'),
       target_count: z.number().int().min(1).max(200).optional().describe('How many competitor pages to track (default 10)'),
       keywords: z.array(z.string()).optional().describe('Search terms for finding pages (default: the name)'),
       hashtags: z.array(z.string()).optional().describe('Hashtags whose post authors become candidates'),
@@ -578,6 +583,80 @@ export function buildMcpServer(): McpServer {
   // ---- analytics ----
   t('get_analytics', { description: 'Automation analytics: messages, comments, triggers, clicks, new contacts per day, top automations.', inputSchema: { account: accountRef.optional(), days: z.number().int().min(1).max(365).optional() } },
     wrap(async (a: any) => insights.overview({ accountId: (await acc(a.account))?.id, days: a.days })));
+
+  // ---- TikTok (TikTok API for Business: the account's own posts, comments and insights) ----
+  const ttAccountRef = z.string().describe('TikTok account: id from list_tiktok_accounts or @username. Optional when the workspace has one account.');
+  const ttAcc = async (ref?: string) => tiktok.resolveTikTokAccount(ref ?? null);
+  t('list_tiktok_accounts', { description: 'Connected TikTok accounts with followers, likes, video count, business/advanced-access status and missing permission scopes.', inputSchema: {} },
+    wrap(() => tiktok.listTikTokAccounts()));
+  t('sync_tiktok_account', { description: 'Refresh a TikTok account profile and counters from TikTok.', inputSchema: { account: ttAccountRef.optional() } },
+    wrap(async (a: any) => tiktok.syncTikTokAccount((await ttAcc(a.account)).id)));
+  t('get_tiktok_publish_settings', { description: 'What the TikTok account allows when posting right now: privacy_level_options (photo posts need one), whether comments/duets/stitches are turned off in the app, max video length in seconds. Check before schedule_tiktok_post.', inputSchema: { account: ttAccountRef.optional() } },
+    wrap(async (a: any) => tiktok.publishSettings((await ttAcc(a.account)).id)));
+  t('schedule_tiktok_post', {
+    description: 'Publish now or schedule a TikTok video (one MP4/MOV/WebM, 3 s to the account\'s max length, at least 360 px, 23-60 FPS) or photo post (1-35 JPG/WebP photos). Videos are posted PUBLIC (TikTok\'s API for business accounts only publishes public videos; use upload_to_draft to send it to the TikTok inbox instead and finish it in the app). Photo posts need privacy_level. Give media as media_ids (upload_media / create_upload_link / import_media_from_url) or media_urls (igauto media links, Google Drive or Dropbox share links). TikTok downloads the media from igauto, so the igauto media address must be verified in Settings > TikTok app. Limits: about 15 posts a day per account. first_comment is posted by the account right after the post goes public (TikTok\'s API cannot pin it).',
+    inputSchema: {
+      account: ttAccountRef.optional(),
+      post_type: z.enum(['video', 'photo']),
+      media_ids: z.array(z.string().uuid()).max(35).optional(),
+      media_urls: z.array(z.string()).max(35).optional(),
+      caption: z.string().max(4000).optional().describe('Video: up to 2200 characters; photo: up to 4000. #hashtags and @mentions (max 30) allowed.'),
+      title: z.string().max(90).optional().describe('Photo posts only'),
+      privacy_level: z.enum(ttPosts.PRIVACY_LEVELS).optional().describe('Photo posts: who can see it (must be one of get_tiktok_publish_settings privacy_level_options)'),
+      photo_cover_index: z.number().int().min(0).max(34).optional().describe('Photo posts: which photo is the cover (0 = first)'),
+      thumbnail_offset_ms: z.number().int().min(0).optional().describe('Video: the frame used as cover, in milliseconds'),
+      disable_comment: z.boolean().optional(), disable_duet: z.boolean().optional(), disable_stitch: z.boolean().optional(),
+      auto_add_music: z.boolean().optional().describe('Photo posts: let TikTok add music'),
+      is_ai_generated: z.boolean().optional().describe('Adds TikTok\'s "Creator labeled as AI-generated" label (can not be removed later)'),
+      is_brand_organic: z.boolean().optional().describe('Promotes your own business: TikTok adds a "Promotional content" label'),
+      is_branded_content: z.boolean().optional().describe('Paid partnership with a brand: TikTok adds a "Paid partnership" label (can not be private)'),
+      upload_to_draft: z.boolean().optional().describe('Send to the TikTok inbox as a draft instead of posting'),
+      scheduled_at: z.string().optional().describe('ISO time with offset, e.g. 2027-01-05T19:00:00+03:00. Omit to publish now.'),
+      first_comment: z.string().max(ttPosts.TT_COMMENT_MAX).optional(),
+    },
+  }, wrap(async (a: any) => {
+    const acc = await ttAcc(a.account);
+    const { account: _x, ...rest } = a;
+    return ttPosts.createTikTokPost({ ...rest, account_id: acc.id, source: 'mcp' });
+  }));
+  t('list_tiktok_posts', { description: 'TikTok posts scheduled, processing, published or failed in igauto (newest first), with the TikTok link once public and the first comment status.', inputSchema: { account: ttAccountRef.optional(), status: z.enum(ttPosts.TIKTOK_POST_STATUSES).optional(), from: z.string().optional(), to: z.string().optional(), limit: z.number().int().min(1).max(500).optional() } },
+    wrap(async (a: any) => ttPosts.listTikTokPosts({ accountId: a.account ? (await ttAcc(a.account)).id : undefined, status: a.status, from: a.from, to: a.to, limit: a.limit })));
+  t('update_tiktok_post', { description: 'Change a scheduled TikTok post (caption, time, labels, settings, first comment).', inputSchema: { post_id: z.string().uuid(), caption: z.string().max(4000).optional(), title: z.string().max(90).optional(), privacy_level: z.enum(ttPosts.PRIVACY_LEVELS).optional(), scheduled_at: z.string().optional(), disable_comment: z.boolean().optional(), disable_duet: z.boolean().optional(), disable_stitch: z.boolean().optional(), is_ai_generated: z.boolean().optional(), is_brand_organic: z.boolean().optional(), is_branded_content: z.boolean().optional(), first_comment: z.string().max(ttPosts.TT_COMMENT_MAX).optional() } },
+    wrap(async (a: any) => { const { post_id, ...rest } = a; return ttPosts.updateTikTokPost(post_id, rest); }));
+  t('cancel_tiktok_post', { description: 'Cancel a scheduled TikTok post.', inputSchema: { post_id: z.string().uuid() } },
+    wrap((a: any) => ttPosts.cancelTikTokPost(a.post_id)));
+  t('set_tiktok_first_comment', { description: 'Set, change or remove (empty text) the first comment of a scheduled TikTok post, or add it to a published one that has none yet.', inputSchema: { post_id: z.string().uuid(), text: z.string().max(ttPosts.TT_COMMENT_MAX) } },
+    wrap((a: any) => ttPosts.setTikTokFirstComment(a.post_id, a.text || null)));
+  t('get_tiktok_account_insights', { description: 'TikTok account insights for up to 60 days: daily and total video views, unique viewers, profile views, likes, comments, shares, new and lost followers, bio link clicks, busiest follower hours, and audience by age, gender, country and city (100+ followers). TikTok reports these 24-48 hours late.', inputSchema: { account: ttAccountRef.optional(), days: z.number().int().min(1).max(60).optional(), refresh: z.boolean().optional().describe('read TikTok now instead of the last sync (at most every 10 minutes)') } },
+    wrap(async (a: any) => ttInsights.accountInsights((await ttAcc(a.account)).id, { days: a.days, refresh: a.refresh })));
+  t('list_tiktok_video_insights', { description: 'The account\'s TikTok posts with views, reach, likes, comments, shares, saves, average watch time, full-watch rate, new followers, and rates (like/comment/share/save per view, engagement, follows per 1000 views, views per hour, share of the video watched). 24-48 hours behind.', inputSchema: { account: ttAccountRef.optional(), limit: z.number().int().min(1).max(100).optional(), sort: z.enum(['recent', 'views', 'likes', 'shares', 'watch']).optional(), refresh: z.boolean().optional() } },
+    wrap(async (a: any) => ttInsights.listVideoInsights((await ttAcc(a.account)).id, { limit: a.limit, sort: a.sort, refresh: a.refresh })));
+  t('get_tiktok_video_insights', { description: 'Every metric TikTok gives for one post: views, reach, watch time, full-watch rate, retention curve, where views came from (For You, Follow, profile, search, sound, hashtag), audience countries/genders/cities, new followers, plus igauto\'s views-over-time snapshots.', inputSchema: { account: ttAccountRef.optional(), item_id: z.string().regex(/^\d{5,25}$/).describe('TikTok post id'), refresh: z.boolean().optional() } },
+    wrap(async (a: any) => ttInsights.videoInsights((await ttAcc(a.account)).id, a.item_id, { refresh: a.refresh })));
+  t('list_tiktok_comments', { description: 'Recent comments on the account\'s TikTok posts that igauto has seen (newest first), with whether they were answered. Give item_id and fetch=true to read a post\'s comments from TikTok now.', inputSchema: { account: ttAccountRef.optional(), item_id: z.string().optional(), fetch: z.boolean().optional(), unanswered: z.boolean().optional(), limit: z.number().int().min(1).max(300).optional() } },
+    wrap(async (a: any) => {
+      const acc = await ttAcc(a.account);
+      if (a.fetch) {
+        if (!a.item_id) throw new Error('Give item_id to fetch comments from TikTok');
+        return ttComments.fetchVideoComments(acc.id, a.item_id, { limit: a.limit });
+      }
+      return ttComments.listRecentComments({ accountId: acc.id, videoId: a.item_id, limit: a.limit, unanswered: a.unanswered });
+    }));
+  t('reply_to_tiktok_comment', { description: 'Reply publicly to a comment on the account\'s TikTok post (up to 1200 characters). Vary the wording: TikTok hides repeated identical replies as spam.', inputSchema: { account: ttAccountRef.optional(), comment_id: z.string(), text: z.string().min(1).max(1200), item_id: z.string().optional().describe('Post id (needed when igauto has not seen the comment yet)') } },
+    wrap(async (a: any) => ttComments.replyToComment((await ttAcc(a.account)).id, a.comment_id, a.text, a.item_id)));
+  t('moderate_tiktok_comment', { description: 'Hide, unhide, like or unlike a comment on the account\'s TikTok post, or delete one of the account\'s own comments (TikTok does not allow deleting other people\'s comments; hide them).', inputSchema: { account: ttAccountRef.optional(), comment_id: z.string(), action: z.enum(['hide', 'unhide', 'like', 'unlike', 'delete']), item_id: z.string().optional() } },
+    wrap(async (a: any) => ttComments.moderateComment((await ttAcc(a.account)).id, a.comment_id, a.action, a.item_id)));
+  t('list_tiktok_auto_replies', { description: 'TikTok comment auto-replies (keyword -> public reply), with how often each fired.', inputSchema: { account: ttAccountRef.optional() } },
+    wrap(async (a: any) => ttComments.listAutomations(a.account ? (await ttAcc(a.account)).id : undefined)));
+  t('create_tiktok_auto_reply', { description: 'Reply automatically, in public, to new comments on TikTok posts that match keywords (or any comment). igauto picks one of the replies at random each time (give several: TikTok hides identical replies as spam). {username} and {name} are filled in. Only comments made after the auto-reply is created get a reply, once per person by default. TikTok has no API to DM commenters, so there is no comment-to-DM.', inputSchema: { name: z.string().min(1).max(80), account: ttAccountRef.optional().describe('Leave out for all TikTok accounts of the workspace'), match_type: z.enum(['contains', 'exact', 'any']).optional(), keywords: z.array(z.string()).max(30).optional(), item_ids: z.array(z.string()).max(50).optional().describe('Only these posts (default: every post)'), replies: z.array(z.string().min(1).max(1200)).min(1).max(10), like_comment: z.boolean().optional(), hide_comment: z.boolean().optional(), once_per_user: z.boolean().optional(), active: z.boolean().optional() } },
+    wrap(async (a: any) => {
+      const { account, item_ids, ...rest } = a;
+      return ttComments.createAutomation({ ...rest, video_ids: item_ids, account_id: account ? (await ttAcc(account)).id : null });
+    }));
+  t('update_tiktok_auto_reply', { description: 'Change or pause (active=false) a TikTok comment auto-reply.', inputSchema: { id: z.string().uuid(), name: z.string().max(80).optional(), match_type: z.enum(['contains', 'exact', 'any']).optional(), keywords: z.array(z.string()).max(30).optional(), item_ids: z.array(z.string()).max(50).optional(), replies: z.array(z.string().min(1).max(1200)).min(1).max(10).optional(), like_comment: z.boolean().optional(), hide_comment: z.boolean().optional(), once_per_user: z.boolean().optional(), active: z.boolean().optional() } },
+    wrap(async (a: any) => { const { id, item_ids, ...rest } = a; return ttComments.updateAutomation(id, { ...rest, ...(item_ids ? { video_ids: item_ids } : {}) }); }));
+  t('delete_tiktok_auto_reply', { description: 'Delete a TikTok comment auto-reply.', inputSchema: { id: z.string().uuid() } },
+    wrap((a: any) => ttComments.deleteAutomation(a.id)));
 
   return server;
 }

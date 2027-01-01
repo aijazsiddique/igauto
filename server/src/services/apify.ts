@@ -16,6 +16,8 @@ export interface ApifySettings {
   token: string | null;
   /** Actor used for search and post scraping (username~name or id) */
   actorId: string;
+  /** Actor used for TikTok competitor pages (search, hashtags, profile posts) */
+  tiktokActorId: string;
   /** Hard cap on the cost of a single Apify run, in USD */
   maxChargePerRunUsd: number;
   /** Stop starting Apify runs once this month's tracked spend reaches this, in USD (0 = no Apify runs) */
@@ -29,9 +31,11 @@ export interface ApifySettings {
 type Stored = Omit<ApifySettings, 'token'> & { tokenEnc?: string | null };
 
 export const DEFAULT_ACTOR = 'apify~instagram-scraper';
+export const DEFAULT_TIKTOK_ACTOR = 'clockworks~tiktok-scraper';
 
 const DEFAULTS: Omit<ApifySettings, 'token'> = {
   actorId: DEFAULT_ACTOR,
+  tiktokActorId: DEFAULT_TIKTOK_ACTOR,
   maxChargePerRunUsd: 0.5,
   monthlyBudgetUsd: 5,
   useForDiscovery: true,
@@ -51,6 +55,7 @@ export async function getApifySettings(): Promise<ApifySettings> {
   return {
     token,
     actorId: raw.actorId || DEFAULTS.actorId,
+    tiktokActorId: raw.tiktokActorId || DEFAULTS.tiktokActorId,
     maxChargePerRunUsd: num(raw.maxChargePerRunUsd, DEFAULTS.maxChargePerRunUsd),
     monthlyBudgetUsd: num(raw.monthlyBudgetUsd, DEFAULTS.monthlyBudgetUsd),
     useForDiscovery: raw.useForDiscovery ?? DEFAULTS.useForDiscovery,
@@ -78,6 +83,11 @@ export async function saveApifySettings(patch: Partial<ApifySettings> & { token?
     const a = String(patch.actorId).trim();
     if (!/^[A-Za-z0-9._-]+([~/][A-Za-z0-9._-]+)?$/.test(a)) throw new HttpError(400, 'Actor should look like apify~instagram-scraper or an actor id');
     next.actorId = a.replace('/', '~');
+  }
+  if (patch.tiktokActorId !== undefined) {
+    const a = String(patch.tiktokActorId).trim();
+    if (!/^[A-Za-z0-9._-]+([~/][A-Za-z0-9._-]+)?$/.test(a)) throw new HttpError(400, 'TikTok actor should look like clockworks~tiktok-scraper or an actor id');
+    next.tiktokActorId = a.replace('/', '~');
   }
   if (patch.maxChargePerRunUsd !== undefined) next.maxChargePerRunUsd = clampMoney(patch.maxChargePerRunUsd, 'Max cost per run');
   if (patch.monthlyBudgetUsd !== undefined) next.monthlyBudgetUsd = clampMoney(patch.monthlyBudgetUsd, 'Monthly budget');
@@ -109,7 +119,7 @@ export async function requireApify(purpose: 'discovery' | 'scan', workspaceId: s
   const s = await getApifySettings();
   if (!s.token) throw new ApifyUnavailable('Apify is not set up (add your Apify API token in Settings)');
   if (purpose === 'discovery' && !s.useForDiscovery) throw new ApifyUnavailable('Apify discovery is turned off in Settings');
-  if (purpose === 'scan' && !s.useForScanFallback) throw new ApifyUnavailable('Apify scanning of personal accounts is turned off in Settings');
+  if (purpose === 'scan' && !s.useForScanFallback) throw new ApifyUnavailable('Apify scanning of pages the official API can not read (personal Instagram pages and all TikTok pages) is turned off in Settings');
   const spent = await spentThisMonth();
   if (s.monthlyBudgetUsd <= 0 || spent + Math.min(s.maxChargePerRunUsd, s.monthlyBudgetUsd) > s.monthlyBudgetUsd + 1e-9) {
     throw new ApifyUnavailable(`Apify monthly budget reached ($${spent.toFixed(2)} of $${s.monthlyBudgetUsd.toFixed(2)} used)`);
@@ -188,4 +198,9 @@ export async function runActor(s: ApifySettings, input: Record<string, unknown>,
   if (run?.status !== 'SUCCEEDED') logger.warn({ runId: run?.id, status: run?.status, items: items.length }, 'apify run did not succeed');
   // Error items (e.g. private or missing profiles) are returned with an "error" key
   return { items, costUsd, runId: run?.id ?? '', status: run?.status ?? 'UNKNOWN' };
+}
+
+/** The same settings, running the TikTok actor */
+export function forTikTok(s: ApifySettings): ApifySettings {
+  return { ...s, actorId: s.tiktokActorId };
 }

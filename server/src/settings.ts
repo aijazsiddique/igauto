@@ -88,6 +88,47 @@ export async function clearPinterestApp(): Promise<void> {
   await sql`DELETE FROM settings WHERE key = 'pinterest_app'`;
 }
 
+export interface TikTokAppConfig {
+  appId: string;
+  secret: string;
+  /** "TikTok account holder authorization URL" copied from the TikTok developer portal */
+  authUrl: string | null;
+  /** URL prefix property for igauto's /media/ address: what TikTok gave us to prove ownership */
+  mediaProperty: { url: string; file_name: string | null; signature: string | null; status: 'pending' | 'verified' | 'failed'; checked_at: string; message?: string | null } | null;
+  /** callback registered with TikTok per webhook event type */
+  webhooks: Record<string, { url: string; at: string }>;
+}
+
+type StoredTikTokApp = { appId: string; secretEnc: string; authUrl?: string | null; mediaProperty?: TikTokAppConfig['mediaProperty']; webhooks?: TikTokAppConfig['webhooks'] };
+
+/** TikTok for Business developer app (App ID + secret + authorization URL), or null when not configured. */
+export async function getTikTokApp(): Promise<TikTokAppConfig | null> {
+  const raw = await getSetting<StoredTikTokApp>('tiktok_app');
+  if (!raw?.appId || !raw.secretEnc) return null;
+  return { appId: raw.appId, secret: decrypt(raw.secretEnc), authUrl: raw.authUrl ?? null, mediaProperty: raw.mediaProperty ?? null, webhooks: raw.webhooks ?? {} };
+}
+
+export async function saveTikTokApp(patch: { appId?: string; secret?: string; authUrl?: string | null; mediaProperty?: TikTokAppConfig['mediaProperty']; webhooks?: TikTokAppConfig['webhooks'] }): Promise<void> {
+  const existing = await getSetting<StoredTikTokApp>('tiktok_app');
+  const appId = patch.appId ?? existing?.appId;
+  const secretEnc = patch.secret ? encrypt(patch.secret) : existing?.secretEnc;
+  if (!appId) throw new HttpError(400, 'App ID is required');
+  if (!secretEnc) throw new HttpError(400, 'App secret is required');
+  const changedApp = !!existing && existing.appId !== appId;
+  await setSetting('tiktok_app', {
+    appId,
+    secretEnc,
+    authUrl: patch.authUrl !== undefined ? patch.authUrl : (existing?.authUrl ?? null),
+    // a different developer app has its own URL properties and webhooks
+    mediaProperty: patch.mediaProperty !== undefined ? patch.mediaProperty : changedApp ? null : (existing?.mediaProperty ?? null),
+    webhooks: patch.webhooks !== undefined ? patch.webhooks : changedApp ? {} : (existing?.webhooks ?? {}),
+  });
+}
+
+export async function clearTikTokApp(): Promise<void> {
+  await sql`DELETE FROM settings WHERE key = 'tiktok_app'`;
+}
+
 export function urls() {
   return {
     webhookUrl: `${config.publicUrl}/webhooks/instagram`,
@@ -99,5 +140,9 @@ export function urls() {
     privacyUrl: `${config.publicUrl}/privacy`,
     termsUrl: `${config.publicUrl}/terms`,
     pinterestRedirectUrl: `${config.publicUrl}/oauth/pinterest/callback`,
+    // TikTok wants redirect URIs that end with a slash
+    tiktokRedirectUrl: `${config.publicUrl}/oauth/tiktok/callback/`,
+    tiktokWebhookUrl: `${config.publicUrl}/webhooks/tiktok`,
+    tiktokMediaPrefix: `${config.publicUrl}/media/`,
   };
 }

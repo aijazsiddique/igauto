@@ -38,6 +38,8 @@ export const config = {
   pinterestApiBase: (process.env.PINTEREST_API_BASE_URL ?? 'https://api.pinterest.com').replace(/\/$/, ''),
   pinterestSandboxApiBase: (process.env.PINTEREST_SANDBOX_API_BASE_URL ?? 'https://api-sandbox.pinterest.com').replace(/\/$/, ''),
   pinterestOauthBase: (process.env.PINTEREST_OAUTH_BASE_URL ?? 'https://www.pinterest.com').replace(/\/$/, ''),
+  tiktokApiBase: (process.env.TIKTOK_API_BASE_URL ?? 'https://business-api.tiktok.com/open_api/v1.3').replace(/\/$/, ''),
+  tiktokAuthBase: (process.env.TIKTOK_AUTH_BASE_URL ?? 'https://www.tiktok.com').replace(/\/$/, ''),
   runWorker: (process.env.RUN_WORKER ?? 'true') !== 'false',
   trustProxy: (process.env.TRUST_PROXY ?? 'true') !== 'false',
   logLevel: process.env.LOG_LEVEL ?? (nodeEnv === 'production' ? 'info' : 'debug'),

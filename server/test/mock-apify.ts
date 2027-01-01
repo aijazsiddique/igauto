@@ -17,13 +17,15 @@ export interface MockApify {
     posts: Record<string, any[]>;
     costPerRun: number;
     token: string;
+    /** TikTok actor (clockworks~tiktok-scraper): video items by search query, by hashtag and by profile username */
+    tiktok: { search: Record<string, any[]>; hashtag: Record<string, any[]>; profiles: Record<string, any[]> };
   };
   close(): Promise<void>;
 }
 
 export async function startMockApify(): Promise<MockApify> {
   const runs: MockApify['runs'] = [];
-  const state: MockApify['state'] = { search: {}, hashtag: {}, profiles: {}, posts: {}, costPerRun: 0.05, token: 'apify_api_testtoken1234567890abcdef' };
+  const state: MockApify['state'] = { search: {}, hashtag: {}, profiles: {}, posts: {}, costPerRun: 0.05, token: 'apify_api_testtoken1234567890abcdef', tiktok: { search: {}, hashtag: {}, profiles: {} } };
   const datasets = new Map<string, any[]>();
   const runObjs = new Map<string, any>();
 
@@ -45,6 +47,16 @@ export async function startMockApify(): Promise<MockApify> {
       runs.push({ actor: decodeURIComponent(m[1]!), input, query });
       const items: any[] = [];
       const maxItems = Number(query.maxItems ?? 1000);
+      if (decodeURIComponent(m[1]!).includes('tiktok')) {
+        const per = input.resultsPerPage ?? 1;
+        for (const q of input.searchQueries ?? []) items.push(...(state.tiktok.search[q] ?? []).slice(0, per));
+        for (const h of input.hashtags ?? []) items.push(...(state.tiktok.hashtag[h] ?? []).slice(0, per));
+        for (const u of input.profiles ?? []) {
+          const vids = state.tiktok.profiles[String(u).toLowerCase()];
+          if (vids) items.push(...vids.slice(0, per));
+          else items.push({ input: u, error: 'not_found' });
+        }
+      }
       if (input.search && input.searchType === 'user') items.push(...(state.search[input.search] ?? []).slice(0, input.searchLimit ?? 50));
       for (const url of input.directUrls ?? []) {
         const tag = String(url).match(/explore\/tags\/([^/]+)/)?.[1];

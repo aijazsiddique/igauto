@@ -3,7 +3,10 @@ import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { sql } from '../db.js';
 import { hmacSha256Hex, randomToken, safeEqual } from '../crypto.js';
-import { getMetaApp, getPinterestApp, urls } from '../settings.js';
+import { getMetaApp, getPinterestApp, getTikTokApp, urls } from '../settings.js';
+import { buildTikTokAuthorizeUrl, connectTikTokWithCode } from '../services/tiktok.js';
+import { parseJsonSafe } from '../tiktokApi.js';
+import { enqueue } from '../jobs.js';
 import { buildPinterestAuthorizeUrl } from '../pinterestApi.js';
 import { connectPinterestWithCode } from '../services/pinterest.js';
 import { buildAuthorizeUrl, buildUnifiedAuthorizeUrl } from '../graph.js';
@@ -205,6 +208,81 @@ export async function publicRoutes(app: FastifyInstance) {
     }
   });
 
+  // ---------------- TikTok OAuth (TikTok API for Business, account holder authorization) ----------------
+  app.get('/oauth/tiktok/start', async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return reply.redirect('/login');
+    const tt = await getTikTokApp();
+    if (!tt?.authUrl) return reply.redirect('/tiktok?tab=accounts&error=' + encodeURIComponent('Add your TikTok app ID, secret and authorization URL in Settings > TikTok app first'));
+    let workspaceId = user.workspace_id ?? (await mainWorkspaceId());
+    const wanted = String((req.query as any)?.workspace ?? '');
+    if (!user.workspace_id && /^[0-9a-f-]{36}$/i.test(wanted)) {
+      const [w] = await sql<{ id: string }[]>`SELECT id FROM workspaces WHERE id = ${wanted}`;
+      if (w) workspaceId = w.id;
+    }
+    const state = randomToken(24);
+    await sql`INSERT INTO oauth_states (state, user_id, workspace_id, provider) VALUES (${state}, ${user.id}, ${workspaceId}, 'tiktok')`;
+    return reply.redirect(buildTikTokAuthorizeUrl(tt.authUrl, state));
+  });
+
+  const tiktokCallback = async (req: FastifyRequest, reply: any) => {
+    const qy = req.query as any;
+    const back = (params: Record<string, string>) => reply.redirect('/tiktok?' + new URLSearchParams({ tab: 'accounts', ...params }).toString());
+    if (qy.error) {
+      const reason = String(qy.error_description ?? qy.error);
+      return back({ error: /denied|cancel/i.test(String(qy.error)) ? 'The TikTok login was cancelled.' : `TikTok refused the login: ${reason}` });
+    }
+    const state = String(qy.state ?? '');
+    const rows = await sql<{ user_id: string; workspace_id: string }[]>`
+      DELETE FROM oauth_states WHERE state = ${state} AND provider = 'tiktok' AND created_at > now() - interval '30 minutes'
+      RETURNING user_id, workspace_id`;
+    if (!rows.length) return back({ error: 'Login link expired or invalid. Please try connecting again.' });
+    const code = String(qy.auth_code ?? qy.code ?? '');
+    if (!code) return back({ error: 'TikTok did not send a login code back.' });
+    try {
+      const acc = await connectTikTokWithCode(code, rows[0]!.workspace_id);
+      return back({ connected: acc.username || acc.display_name || 'TikTok account', workspace: rows[0]!.workspace_id });
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'tiktok oauth callback failed');
+      return back({ error: `Could not connect: ${err.message}` });
+    }
+  };
+  app.get('/oauth/tiktok/callback/', tiktokCallback);
+  app.get('/oauth/tiktok/callback', tiktokCallback);
+
+  // ---------------- TikTok webhooks (post publishing + comments) ----------------
+  app.post('/webhooks/tiktok', { config: { rateLimit: false } }, async (req, reply) => {
+    const tt = await getTikTokApp();
+    if (!tt) return reply.code(503).send({ error: 'not configured' });
+    const raw: Buffer | undefined = (req as any).rawBody;
+    const header = String(req.headers['tiktok-signature'] ?? '');
+    const parts = Object.fromEntries(header.split(',').map((kv) => kv.trim().split('=') as [string, string]).filter((kv) => kv.length === 2));
+    const t = Number(parts.t);
+    const expected = raw ? hmacSha256Hex(tt.secret, Buffer.concat([Buffer.from(`${parts.t}.`), raw])) : '';
+    // TikTok retries for up to 72 hours, so only very old timestamps are refused
+    if (!raw || !parts.s || !safeEqual(parts.s, expected) || !Number.isFinite(t) || Math.abs(Date.now() / 1000 - t) > 80 * 3600) {
+      logger.warn('tiktok webhook signature mismatch');
+      return reply.code(401).send({ error: 'bad signature' });
+    }
+    let body: any;
+    try {
+      body = parseJsonSafe(raw.toString('utf8'));
+    } catch {
+      return reply.code(400).send({ error: 'bad json' });
+    }
+    const event = String(body?.event ?? '');
+    let content: any = body?.content;
+    if (typeof content === 'string') {
+      try {
+        content = parseJsonSafe(content);
+      } catch {
+        content = {};
+      }
+    }
+    if (event) await enqueue('tiktok.webhook', { event, user_openid: String(body.user_openid ?? ''), content: content ?? {} }, { maxAttempts: 3 });
+    return reply.send({ ok: true });
+  });
+
   // ---------------- Meta webhooks ----------------
   app.get('/webhooks/instagram', async (req, reply) => {
     const q = req.query as Record<string, string>;
@@ -280,22 +358,24 @@ export async function publicRoutes(app: FastifyInstance) {
   app.get('/privacy', async (_req, reply) => {
     const host = new URL(config.publicUrl).host;
     reply.type('text/html').send(page(`Privacy policy – ${host}`, `<h1>Privacy policy</h1>
-<p><strong>${host}</strong> ("igauto") is a private tool its owner uses to manage their own Instagram professional accounts and Pinterest accounts through the official Instagram API (Meta) and the official Pinterest API. It is not offered to the public.</p>
+<p><strong>${host}</strong> ("igauto") is a private tool its owner uses to manage their own Instagram professional accounts, Pinterest accounts and TikTok accounts through the official Instagram API (Meta), the official Pinterest API and TikTok API for Business. It is not offered to the public.</p>
 <h2>Instagram</h2>
 <p>When you message, comment on or mention a connected Instagram account, we receive your Instagram-scoped ID, username, name, profile picture and the content of the interaction from Meta, so the account owner can reply to you and run automated replies you asked for (for example by commenting a keyword).</p>
 <h2>Pinterest</h2>
 <p>When the account owner connects a Pinterest account, igauto receives an access token from Pinterest with the permissions they approve (reading the account profile, boards and Pins, creating boards and Pins, and reading analytics). igauto uses it only to publish the Pins the owner schedules, list their boards, show Pinterest Trends keyword data and show analytics for their own account. igauto does not collect information about other Pinterest users. Tokens are stored encrypted and can be removed at any time by disconnecting the account in igauto or removing the app in Pinterest's settings (Security and logins &gt; Apps).</p>
+<h2>TikTok</h2>
+<p>When the account owner connects a TikTok account, igauto receives access tokens from TikTok with the permissions they approve (reading the account profile and statistics, reading their own posts and post insights, publishing posts, and reading and replying to comments on their own posts). igauto uses them only to publish the posts the owner schedules, show insights for their own account and posts, and let the owner read, reply to and moderate comments on their own posts, including automatic public replies the owner sets up. When you comment on a connected account's TikTok post, igauto receives your comment, your TikTok username and display name from TikTok for that purpose. igauto does not download or re-publish TikTok videos and does not collect data about other TikTok accounts through TikTok's API. Tokens are stored encrypted and can be removed at any time by disconnecting the account in igauto or removing the app in TikTok's settings (Settings and privacy &gt; Security &gt; Manage app permissions).</p>
 <h2>How data is used</h2>
 <p>Data is used only to provide these features to the account owner. It is not sold, used for advertising, or shared with third parties, except services the account owner configures to process content on their behalf (for example an AI provider that writes draft captions).</p>
 <h2>Retention and deletion</h2>
-<p>Data is kept while the account owner uses this tool. Disconnecting an account deletes its stored tokens, boards, scheduled Pins and statistics. To ask for your data to be deleted, send a direct message saying "delete my data" to the Instagram account you interacted with, or contact the owner of this site.</p>
-<p>Last updated: 26 December 2026.</p>`));
+<p>Data is kept while the account owner uses this tool. Disconnecting an account deletes its stored tokens, boards, scheduled posts and Pins, comments and statistics. To ask for your data to be deleted, send a direct message saying "delete my data" to the Instagram account you interacted with, or contact the owner of this site.</p>
+<p>Last updated: 1 January 2027.</p>`));
   });
 
   app.get('/terms', async (_req, reply) => {
     const host = new URL(config.publicUrl).host;
     reply.type('text/html').send(page(`Terms of use – ${host}`, `<h1>Terms of use</h1>
-<p><strong>${host}</strong> is a private tool for its owner and the people they invite. By using it you agree to use it only with accounts you own or manage, and to follow Instagram's and Pinterest's own terms, developer policies and community guidelines.</p>
+<p><strong>${host}</strong> is a private tool for its owner and the people they invite. By using it you agree to use it only with accounts you own or manage, and to follow Instagram's, Pinterest's and TikTok's own terms, developer policies and community guidelines.</p>
 <p>The tool is provided as is, without warranty. Content you publish through it is your responsibility.</p>
 <p>See also the <a href="/privacy">privacy policy</a>.</p>`));
   });

@@ -468,14 +468,21 @@ export class MediaProblem extends Error {
 registerJob('media.cleanup', async () => {
   try {
     // posting media nobody needs any more
+    // Instagram and TikTok posts that use posting media (TikTok "processing" = TikTok is still downloading it)
     const old = await sql<{ id: string; stored_name: string }[]>`
+      WITH uses AS (
+        SELECT media_ids, status, updated_at FROM scheduled_posts WHERE media_ids IS NOT NULL
+        UNION ALL
+        SELECT media_ids, CASE status WHEN 'processing' THEN 'publishing' WHEN 'sent_to_inbox' THEN 'published' ELSE status END, updated_at
+        FROM tiktok_posts WHERE media_ids IS NOT NULL
+      )
       SELECT m.id, m.stored_name FROM media_files m
       WHERE m.auto_delete
-        AND NOT EXISTS (SELECT 1 FROM scheduled_posts p WHERE m.id = ANY(p.media_ids) AND p.status IN ('scheduled', 'publishing'))
+        AND NOT EXISTS (SELECT 1 FROM uses p WHERE m.id = ANY(p.media_ids) AND p.status IN ('scheduled', 'publishing'))
         AND (
           m.created_at < now() - ${config.mediaKeepUnusedDays + ' days'}::interval
-          OR (EXISTS (SELECT 1 FROM scheduled_posts p WHERE m.id = ANY(p.media_ids) AND p.status = 'published')
-              AND NOT EXISTS (SELECT 1 FROM scheduled_posts p WHERE m.id = ANY(p.media_ids)
+          OR (EXISTS (SELECT 1 FROM uses p WHERE m.id = ANY(p.media_ids) AND p.status = 'published')
+              AND NOT EXISTS (SELECT 1 FROM uses p WHERE m.id = ANY(p.media_ids)
                 AND (p.status NOT IN ('published', 'cancelled', 'failed') OR p.updated_at > now() - ${config.mediaKeepAfterPublishHours + ' hours'}::interval)))
         )
       LIMIT 500`;
