@@ -174,6 +174,19 @@ MCP tools: `list_pinterest_accounts`, `list_pinterest_boards`, `create_pinterest
 `cancel_pin`, `research_pinterest_trends`, `get_featured_pinterest_trends`, `list_trend_trackers`, `create_trend_tracker`,
 `get_tracked_keywords`, `capture_trends_now`, `write_pin_copy`, `get_pinterest_analytics`.
 
+## TikTok setup
+
+igauto uses **TikTok API for Business (Accounts API)**, not the developers.tiktok.com Content Posting API (that one posts private-only until an audit).
+
+1. On business-api.tiktok.com: TikTok For Business account, register as developer, create a developer app with the **TikTok Accounts** scope, fill in TikTok's Accounts API Access Application Form (required since March 20, 2026). Permissions: user.info.basic, user.info.username, user.info.stats, user.info.profile, user.account.type, user.insights, video.list, video.insights, video.publish, video.upload, comment.list, comment.list.manage.
+2. Redirect URL: `https://<your igauto>/oauth/tiktok/callback/` (TikTok requires the trailing slash). Privacy `/privacy`, terms `/terms`.
+3. Settings > TikTok app: App ID, Secret and the "TikTok account holder authorization URL" from My Apps > App Detail > Basic Information.
+4. Press **Verify media address** (igauto adds `<your igauto>/media/` as a URL-prefix property, writes TikTok's verification file into the upload folder and asks TikTok to verify it; TikTok only downloads post media from verified addresses) and **Turn on webhooks** (VIDEO + COMMENT events to `/webhooks/tiktok`, HMAC-SHA256 `Tiktok-Signature`).
+5. TikTok page > Accounts & setup > Connect TikTok. Turn on Analytics in the TikTok app (insights start from that day).
+
+What works: scheduled video and photo posts (videos are public; "send to TikTok inbox" drafts), AI-generated label, promotional / paid-partnership labels, first comment after publishing (no pin API), account insights (60 days, 24-48h delay), per-post insights (watch time, full-watch rate, retention, traffic sources, audience), comments inbox with reply/hide/like, comment auto-replies (public replies, random pick from several, once per person), TikTok competitor niches (Apify actor `clockworks~tiktok-scraper`).
+Not possible through TikTok's API for this app: DMs and comment-to-DM (Business Messaging API needs TikTok's data security review and an Advanced Access or verified business account; the person must message first; comment-to-message only in US/VN/ID/TH), reading other accounts' posts (so competitors use Apify), pinning comments.
+
 ## Development
 
 ```bash

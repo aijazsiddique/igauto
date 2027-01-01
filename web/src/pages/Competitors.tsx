@@ -61,6 +61,7 @@ export function CompetitorsPage() {
             {list.map((n) => (
               <button key={n.id} onClick={() => setSel(n.id)} className={`btn btn-sm ${niche?.id === n.id ? 'bg-ink text-white' : 'btn-outline'}`}>
                 {n.name}
+                {n.platform === 'tiktok' && <span className={`chip ${niche?.id === n.id ? 'bg-white/15 text-white' : 'bg-black/5 text-muted'}`}>TikTok</span>}
                 <span className={`chip ${niche?.id === n.id ? 'bg-white/15 text-white' : 'bg-black/5 text-muted'}`}>{n.outlier_count}</span>
                 {!n.active && <span className="text-[10px] opacity-70">paused</span>}
               </button>
@@ -94,7 +95,7 @@ function NicheView({ niche, onEdit, onAction, pending }: { niche: any; onEdit: (
       <div className="card p-4 mb-4">
         <div className="flex flex-wrap items-start gap-4 justify-between">
           <div className="min-w-0">
-            <div className="font-semibold text-lg">{niche.name}</div>
+            <div className="font-semibold text-lg flex items-center gap-2">{niche.name} <Badge tone={niche.platform === 'tiktok' ? 'purple' : 'blue'}>{niche.platform === 'tiktok' ? 'TikTok' : 'Instagram'}</Badge></div>
             <div className="text-sm text-muted mt-0.5">
               Tracking <b className="text-ink">{niche.competitor_count}</b> of {niche.target_count} pages · {niche.post_count} posts saved · outlier at {Number(niche.outlier_threshold)}x the page's median
             </div>
@@ -191,7 +192,7 @@ function PostCard({ p }: { p: any }) {
   const img = p.thumbnail_url || (p.media_type !== 'VIDEO' ? p.media_url : null);
   return (
     <div className="card overflow-hidden flex flex-col hover:border-accent/50 transition">
-      <a href={p.permalink ?? '#'} target="_blank" rel="noreferrer" className="relative aspect-[4/5] bg-line block" title="Open on Instagram">
+      <a href={p.permalink ?? '#'} target="_blank" rel="noreferrer" className="relative aspect-[4/5] bg-line block" title={p.platform === 'tiktok' ? 'Open on TikTok' : 'Open on Instagram'}>
         {img && !imgErr ? <img src={img} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImgErr(true)} className="absolute inset-0 w-full h-full object-cover" /> : (
           <div className="absolute inset-0 flex items-center justify-center text-muted text-xs"><ImageIcon size={18} /></div>
         )}
@@ -261,7 +262,7 @@ function CompetitorTable({ niche }: { niche: any }) {
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Avatar src={c.profile_picture_url} name={c.username} size={30} />
                       <div className="min-w-0">
-                        <a className="font-medium hover:underline inline-flex items-center gap-1" href={`https://www.instagram.com/${c.username}/`} target="_blank" rel="noreferrer">@{c.username} <ExternalLink size={11} /></a>
+                        <a className="font-medium hover:underline inline-flex items-center gap-1" href={niche.platform === 'tiktok' ? `https://www.tiktok.com/@${c.username}` : `https://www.instagram.com/${c.username}/`} target="_blank" rel="noreferrer">@{c.username} <ExternalLink size={11} /></a>
                         <div className="text-[11px] text-muted truncate max-w-[260px]" title={c.biography ?? ''}>{c.name ?? ''}{c.category ? ` · ${c.category}` : ''}</div>
                         {c.status !== 'active' && <div className="mt-0.5"><Badge tone={statusTone(c.status)}>{c.status}</Badge> {c.status_message && <span className="text-[11px] text-muted">{c.status_message}</span>}</div>}
                       </div>
@@ -269,7 +270,7 @@ function CompetitorTable({ niche }: { niche: any }) {
                   </td>
                   <td className="td">{fmtNum(c.followers_count)}</td>
                   <td className="td">{c.outlier_count}{c.best_score ? <span className="text-muted text-xs"> · best {Number(c.best_score).toFixed(1)}x</span> : null}</td>
-                  <td className="td text-xs">{c.data_source === 'official' ? <Badge tone="green">Meta API</Badge> : c.data_source === 'apify' ? <Badge tone="blue">Apify</Badge> : '—'}<div className="text-muted mt-0.5">{c.source.replace('apify_', 'found by ')}</div></td>
+                  <td className="td text-xs">{c.data_source === 'official' && niche.platform !== 'tiktok' ? <Badge tone="green">Meta API</Badge> : c.data_source === 'apify' ? <Badge tone="blue">Apify</Badge> : '—'}<div className="text-muted mt-0.5">{c.source.replace('apify_', 'found by ')}</div></td>
                   <td className="td text-xs">{timeAgo(c.last_scanned_at)}</td>
                   <td className="td text-right whitespace-nowrap">
                     {c.status === 'paused'
@@ -286,7 +287,7 @@ function CompetitorTable({ niche }: { niche: any }) {
       <form className="card p-4 self-start" onSubmit={(e: FormEvent) => { e.preventDefault(); add.mutate(); }}>
         <div className="font-semibold mb-1">Add pages</div>
         <p className="text-xs text-muted mb-3">Usernames or profile links, one per line or separated by commas. Adding by hand is free.</p>
-        <textarea className="input min-h-28 font-mono text-xs" value={names} onChange={(e) => setNames(e.target.value)} placeholder={'@page_one\nhttps://instagram.com/page_two'} />
+        <textarea className="input min-h-28 font-mono text-xs" value={names} onChange={(e) => setNames(e.target.value)} placeholder={niche.platform === 'tiktok' ? '@page_one\nhttps://www.tiktok.com/@page_two' : '@page_one\nhttps://instagram.com/page_two'} />
         <button className="btn-primary mt-3 w-full" disabled={!names.trim() || add.isPending}>Add and scan</button>
       </form>
     </div>
@@ -341,6 +342,7 @@ function NicheEditor({ niche, onClose, onSaved }: { niche: any; onClose: () => v
     outlier_threshold: Number(niche.outlier_threshold ?? 3),
     source_account_id: niche.source_account_id ?? '',
     active: niche.active ?? true,
+    platform: (niche.platform ?? 'instagram') as 'instagram' | 'tiktok',
     usernames: '',
     discover: true,
   }));
@@ -363,7 +365,8 @@ function NicheEditor({ niche, onClose, onSaved }: { niche: any; onClose: () => v
         source_account_id: f.source_account_id || null,
         active: f.active,
       };
-      if (isNew) return api.post('/competitors/niches', { ...body, usernames: f.usernames, discover: f.discover });
+      if (f.platform === 'tiktok') body.source_account_id = null;
+      if (isNew) return api.post('/competitors/niches', { ...body, platform: f.platform, usernames: f.usernames, discover: f.discover });
       return api.patch(`/competitors/niches/${niche.id}`, body);
     },
     onSuccess: (r: any) => {
@@ -383,6 +386,14 @@ function NicheEditor({ niche, onClose, onSaved }: { niche: any; onClose: () => v
       title={isNew ? 'New niche' : `Edit ${niche.name}`}
       footer={<><button className="btn-ghost" onClick={onClose}>Cancel</button><button className="btn-accent" disabled={!f.name.trim() || !f.scan_days.length || save.isPending} onClick={() => save.mutate()}>{isNew ? 'Create' : 'Save'}</button></>}
     >
+      {isNew && (
+        <Field label="Platform" hint={f.platform === 'tiktok' ? 'TikTok has no official API for other people\'s pages, so TikTok pages are found and read through Apify (Settings > Competitors & Apify).' : 'Instagram pages are read with Meta\'s official API first, Apify only where needed.'}>
+          <div className="flex gap-4 text-sm">
+            <label className="flex items-center gap-1.5"><input type="radio" checked={f.platform === 'instagram'} onChange={() => set('platform', 'instagram')} /> Instagram</label>
+            <label className="flex items-center gap-1.5"><input type="radio" checked={f.platform === 'tiktok'} onChange={() => set('platform', 'tiktok')} /> TikTok</label>
+          </div>
+        </Field>
+      )}
       <div className="grid sm:grid-cols-2 gap-x-4">
         <Field label="Niche name"><input className="input" value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="Couples budgeting" autoFocus /></Field>
         <Field label="How many competitor pages" hint="igauto keeps up to this many pages in the niche."><input className="input" type="number" min={1} max={200} value={f.target_count} onChange={(e) => set('target_count', e.target.value)} /></Field>
@@ -410,12 +421,12 @@ function NicheEditor({ niche, onClose, onSaved }: { niche: any; onClose: () => v
         <Field label="Time zone"><input className="input" value={f.timezone} onChange={(e) => set('timezone', e.target.value)} placeholder="Asia/Qatar" /></Field>
         <Field label="Posts read per page" hint="5 to 100."><input className="input" type="number" min={5} max={100} value={f.posts_per_scan} onChange={(e) => set('posts_per_scan', e.target.value)} /></Field>
         <Field label="Outlier at (x median)" hint="3 means 3 times the page's usual views or likes + comments."><input className="input" type="number" step="0.5" min={1.2} max={100} value={f.outlier_threshold} onChange={(e) => set('outlier_threshold', e.target.value)} /></Field>
-        <Field label="Account for Meta's API" hint="Must be connected with Unified login.">
+        {f.platform !== 'tiktok' && <Field label="Account for Meta's API" hint="Must be connected with Unified login.">
           <select className="input" value={f.source_account_id} onChange={(e) => set('source_account_id', e.target.value)}>
             <option value="">Any connected account</option>
             {unifiedAccounts.map((a: any) => <option key={a.id} value={a.id}>@{a.username}</option>)}
           </select>
-        </Field>
+        </Field>}
         <div className="pt-6"><Toggle checked={f.active} onChange={(v) => set('active', v)} label="Scan on schedule" /></div>
       </div>
       {!unifiedAccounts.length && <p className="text-xs text-warn mb-3">None of your connected accounts uses Unified login, so every page would be read through Apify. Connect an account with Unified login to use Meta's free official API.</p>}

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, Send } from 'lucide-react';
 import { api, fmtDate, timeAgo } from '../lib/api';
 import { PinterestAppCard } from './Pinterest';
+import { TikTokAppCard } from './TikTok';
 import { Badge, CopyField, Field, Loading, Modal, PageHeader, Tabs, Toggle, statusTone, useToast } from '../components/ui';
 import { useWorkspace } from '../lib/workspace';
 import { AiProvidersTab } from './settings/AiProviders';
@@ -12,6 +13,7 @@ import { WorkspacesTab } from './settings/Workspaces';
 const ALL_TABS = [
   { id: 'meta', label: 'Meta app', agency: true },
   { id: 'pinterest', label: 'Pinterest app', agency: true },
+  { id: 'tiktok', label: 'TikTok app', agency: true },
   { id: 'ai', label: 'AI providers' },
   { id: 'api', label: 'API & MCP' },
   { id: 'competitors', label: 'Competitors & Apify', agency: true },
@@ -45,6 +47,7 @@ export function SettingsPage() {
       <Tabs tabs={TABS} value={tab} onChange={(id) => setParams({ tab: id })} />
       {tab === 'meta' && <MetaTab />}
       {tab === 'ai' && <AiProvidersTab />}
+      {tab === 'tiktok' && <div className="max-w-xl"><TikTokAppCard canEdit={isOwner} /><p className="text-xs text-muted mt-3">Connect accounts, schedule posts and set up comment auto-replies on the <a className="text-accent-2 hover:underline" href="/tiktok?tab=accounts">TikTok page</a>.</p></div>}
       {tab === 'pinterest' && <div className="max-w-xl"><PinterestAppCard canEdit={isOwner} /><p className="text-xs text-muted mt-3">Connect accounts, research trends and schedule Pins on the <a className="text-accent-2 hover:underline" href="/pinterest?tab=accounts">Pinterest page</a>.</p></div>}
       {tab === 'workspaces' && <WorkspacesTab />}
       {tab === 'api' && <ApiTab />}
@@ -478,7 +481,7 @@ function ApifyTab() {
   const [token, setToken] = useState('');
   const [f, setF] = useState<any>(null);
   useEffect(() => {
-    if (data) setF({ actorId: data.actorId, maxChargePerRunUsd: data.maxChargePerRunUsd, monthlyBudgetUsd: data.monthlyBudgetUsd, useForDiscovery: data.useForDiscovery, useForScanFallback: data.useForScanFallback });
+    if (data) setF({ actorId: data.actorId, tiktokActorId: data.tiktokActorId, maxChargePerRunUsd: data.maxChargePerRunUsd, monthlyBudgetUsd: data.monthlyBudgetUsd, useForDiscovery: data.useForDiscovery, useForScanFallback: data.useForScanFallback });
   }, [data]);
   const save = useMutation({
     mutationFn: () => api.put('/settings/apify', { ...f, maxChargePerRunUsd: Number(f.maxChargePerRunUsd), monthlyBudgetUsd: Number(f.monthlyBudgetUsd), ...(token.trim() ? { token: token.trim() } : {}) }),
@@ -514,13 +517,14 @@ function ApifyTab() {
           <input className="input font-mono" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder={data.has_token ? '••••••••••••' : 'apify_api_…'} />
         </Field>
         <div className="grid sm:grid-cols-3 gap-x-4">
-          <Field label="Actor" hint="Default: apify~instagram-scraper"><input className="input font-mono text-xs" value={f.actorId} onChange={(e) => setF({ ...f, actorId: e.target.value })} /></Field>
+          <Field label="Instagram actor" hint="Default: apify~instagram-scraper"><input className="input font-mono text-xs" value={f.actorId} onChange={(e) => setF({ ...f, actorId: e.target.value })} /></Field>
+          <Field label="TikTok actor" hint="Default: clockworks~tiktok-scraper"><input className="input font-mono text-xs" value={f.tiktokActorId ?? ''} onChange={(e) => setF({ ...f, tiktokActorId: e.target.value })} /></Field>
           <Field label="Max cost per run (USD)"><input className="input" type="number" step="0.05" min={0} value={f.maxChargePerRunUsd} onChange={(e) => setF({ ...f, maxChargePerRunUsd: e.target.value })} /></Field>
           <Field label="Monthly budget (USD)" hint={`Used this month: $${Number(data.spent_this_month_usd).toFixed(2)}`}><input className="input" type="number" step="1" min={0} value={f.monthlyBudgetUsd} onChange={(e) => setF({ ...f, monthlyBudgetUsd: e.target.value })} /></Field>
         </div>
         <div className="flex flex-col gap-2 mb-4">
           <Toggle checked={f.useForDiscovery} onChange={(v) => setF({ ...f, useForDiscovery: v })} label="Use Apify to find competitors in a niche" />
-          <Toggle checked={f.useForScanFallback} onChange={(v) => setF({ ...f, useForScanFallback: v })} label="Use Apify to read pages the official API can't (personal accounts)" />
+          <Toggle checked={f.useForScanFallback} onChange={(v) => setF({ ...f, useForScanFallback: v })} label="Use Apify to read pages the official API can't (personal Instagram accounts, all TikTok pages)" />
         </div>
         <div className="flex gap-2">
           <button className="btn-primary" disabled={save.isPending}>Save</button>

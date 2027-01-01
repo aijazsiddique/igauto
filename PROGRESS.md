@@ -92,3 +92,12 @@ Dev: `npm run dev:server` + `npm run dev:web`.
 - MCP: upload_media, create_upload_link, import_media_from_url, get_uploaded_media, list_uploaded_media,
   delete_uploaded_media; schedule_post takes media_ids and Drive/Dropbox links. /mcp body limit 16 MB.
 - Tests: server/test/media.test.ts (12) with ffmpeg-made fixtures and a local file server.
+
+## TikTok (2027-01-01)
+- Aijaz's ask: TikTok in igauto like Instagram: competitor outliers, scheduled posts, flows, DMs, analytics, app + MCP.
+- Official route: TikTok API for Business, Accounts API (business-api.tiktok.com/open_api/v1.3). Client server/src/tiktokApi.ts (envelope code 0, Access-Token header, big-int-safe JSON). Migration 013 (tiktok_accounts, tiktok_posts, tiktok_videos, tiktok_video_snapshots, tiktok_daily_metrics, tiktok_comments, tiktok_automations, tiktok_automation_runs, competitor_niches.platform).
+- Services: tiktok.ts (OAuth with the portal's authorization URL + state, 1-day tokens refreshed every 30 min, profile/audience, publish settings, media URL property verification, webhook registration), tiktokPosts.ts (video/photo scheduler, status polling + post webhooks, first comment), tiktokInsights.ts (daily metrics, video list with insights, snapshots), tiktokComments.ts (inbox, reply/hide/like/delete, auto-replies, comment.update webhook, 10-minute polling backup), tiktokWebhooks.ts. TikTok competitor niches in competitors.ts (Apify only).
+- DMs not built: Business Messaging API needs TikTok's data security review + Advanced Access / verified business account; user must message first; comment-to-message only US/VN/ID/TH.
+- UI: TikTok page (Posts + composer following TikTok's posting UX, Analytics, Comments, Auto-replies, Accounts & setup), Settings > TikTok app, TikTok platform on Competitors, TikTok actor in Apify settings.
+- 17 MCP tools. Tests: server/test/tiktok.test.ts (11) with fake TikTok server/test/mock-tiktok.ts; 111/111 total. jsdom click-through of the TikTok screens against a local copy with the fake TikTok: 32/32.
+- Not tested against real TikTok yet: needs Aijaz's approved TikTok developer app. Check on first live use: exact paths of comment create/like/hide/delete, publish response field (share_id), comment_id numeric/string.
