@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, Plus, Trash2, XCircle, RotateCcw, ExternalLink, Image as ImageIcon } from 'lucide-react';
+import { CalendarClock, Plus, Trash2, XCircle, RotateCcw, ExternalLink, Image as ImageIcon, MessageSquare } from 'lucide-react';
 import { api, qs, fmtDate } from '../lib/api';
 import { useAccounts } from '../lib/account';
 import { Badge, Empty, Field, Loading, Modal, PageHeader, Tabs, Toggle, statusTone, useToast } from '../components/ui';
@@ -20,6 +20,7 @@ export function PostsPage() {
   const toast = useToast();
   const [tab, setTab] = useState('scheduled');
   const [open, setOpen] = useState(false);
+  const [commentFor, setCommentFor] = useState<any | null>(null);
   const posts = useQuery({ queryKey: ['posts', accountId], queryFn: () => api.get<any[]>(`/posts${qs({ account_id: accountId })}`), refetchInterval: 10000 });
   const igAcc = accountId || accounts[0]?.id;
   const media = useQuery({ queryKey: ['ig-media', igAcc, 'posts'], queryFn: () => api.get(`/accounts/${igAcc}/media?limit=30`), enabled: tab === 'published' && !!igAcc, retry: false });
@@ -53,7 +54,11 @@ export function PostsPage() {
                           : <img key={i} src={u} alt="" className="w-10 h-10 rounded-md object-cover border-2 border-white bg-line" />)}
                       </div>
                     </td>
-                    <td className="td text-xs max-w-xs truncate">{p.caption || <span className="text-muted">No caption</span>}<div className="text-muted">@{p.account_username}</div></td>
+                    <td className="td text-xs max-w-xs">
+                      <div className="truncate">{p.caption || <span className="text-muted">No caption</span>}</div>
+                      <div className="text-muted">@{p.account_username}</div>
+                      {p.first_comment && <FirstCommentLine p={p} />}
+                    </td>
                     <td className="td text-xs">
                       {TYPES.find((t) => t.id === p.post_type)?.label}
                       {p.is_ai_generated && (
@@ -69,6 +74,7 @@ export function PostsPage() {
                     </td>
                     <td className="td text-right whitespace-nowrap">
                       {p.permalink && <a className="btn-ghost btn-sm" href={p.permalink} target="_blank" rel="noreferrer" title="Open"><ExternalLink size={14} /></a>}
+                      {canEditComment(p) && <button className="btn-ghost btn-sm" onClick={() => setCommentFor(p)} title={p.status === 'published' ? (p.first_comment_status === 'failed' ? 'Try the first comment again' : 'Add a first comment now') : 'First comment'}><MessageSquare size={14} /></button>}
                       {p.status === 'scheduled' && <button className="btn-ghost btn-sm" onClick={() => act.mutate({ id: p.id, a: 'cancel' })} title="Cancel"><XCircle size={14} /></button>}
                       {p.status === 'failed' && <button className="btn-ghost btn-sm" onClick={() => act.mutate({ id: p.id, a: 'retry' })} title="Retry"><RotateCcw size={14} /></button>}
                       {p.status !== 'publishing' && <button className="btn-ghost btn-sm text-bad" onClick={() => confirm('Remove from the list? (Does not delete it from Instagram)') && act.mutate({ id: p.id, a: 'delete' })} title="Remove"><Trash2 size={14} /></button>}
@@ -93,6 +99,7 @@ export function PostsPage() {
         </div>
       )}
       {open && <PostEditor onClose={() => setOpen(false)} />}
+      {commentFor && <FirstCommentDialog post={commentFor} onClose={() => setCommentFor(null)} />}
     </div>
   );
 }
@@ -107,6 +114,7 @@ function PostEditor({ onClose }: { onClose: () => void }) {
   const [caption, setCaption] = useState('');
   const [shareToFeed, setShareToFeed] = useState(true);
   const [aiLabel, setAiLabel] = useState(false);
+  const [firstComment, setFirstComment] = useState('');
   const [when, setWhen] = useState<'now' | 'later'>('later');
   const [at, setAt] = useState('');
   const limit = useQuery({ queryKey: ['publish-limit', acc], queryFn: () => api.get(`/accounts/${acc}/publishing-limit`), enabled: !!acc, retry: false });
@@ -119,6 +127,7 @@ function PostEditor({ onClose }: { onClose: () => void }) {
         caption,
         share_to_feed: shareToFeed,
         is_ai_generated: aiLabel,
+        first_comment: !type.startsWith('story') && firstComment.trim() ? firstComment : undefined,
         scheduled_at: when === 'later' && at ? new Date(at).toISOString() : undefined,
       }),
     onSuccess: () => {
@@ -163,6 +172,11 @@ function PostEditor({ onClose }: { onClose: () => void }) {
       {!type.startsWith('story') && (
         <Field label="Caption"><textarea className="input" rows={4} maxLength={2200} value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Write a caption… #hashtags @mentions" /></Field>
       )}
+      {!type.startsWith('story') && (
+        <Field label="First comment (optional)" hint="igauto adds this comment on the post right after it goes live, usually within a minute. Instagram's API can't pin comments, so pin it in the Instagram app: press and hold the comment (swipe left on iPhone), then tap the pin.">
+          <textarea className="input" rows={2} maxLength={2200} value={firstComment} onChange={(e) => setFirstComment(e.target.value)} placeholder="e.g. Comment BUDGET and I'll DM you the free sheet 👇 #budgeting" />
+        </Field>
+      )}
       {type === 'reel' && <label className="text-sm flex items-center gap-1.5 mb-3"><input type="checkbox" checked={shareToFeed} onChange={(e) => setShareToFeed(e.target.checked)} /> Also show in the main feed</label>}
       <div className="mb-4">
         <Toggle checked={aiLabel} onChange={setAiLabel} label="AI label" />
@@ -173,6 +187,53 @@ function PostEditor({ onClose }: { onClose: () => void }) {
         <label className="flex items-center gap-1.5"><input type="radio" checked={when === 'later'} onChange={() => setWhen('later')} /> Schedule</label>
         {when === 'later' && <input type="datetime-local" className="input w-56" value={at} onChange={(e) => setAt(e.target.value)} aria-label="Publish at" />}
       </div>
+    </Modal>
+  );
+}
+
+function canEditComment(p: any) {
+  if (p.post_type?.startsWith('story')) return false;
+  if (p.status === 'scheduled' || p.status === 'failed') return true;
+  return p.status === 'published' && (!p.first_comment_status || p.first_comment_status === 'failed');
+}
+
+function FirstCommentLine({ p }: { p: any }) {
+  const st = p.first_comment_status as string | null;
+  const label = st === 'posted' ? 'First comment posted' : st === 'pending' ? 'Posting first comment…' : st === 'failed' ? 'First comment failed' : 'First comment';
+  const tone = st === 'posted' ? 'green' : st === 'failed' ? 'red' : st === 'pending' ? 'amber' : 'gray';
+  return (
+    <div className="mt-1 text-[11px]" title={p.first_comment}>
+      <Badge tone={tone as any}>{label}</Badge>
+      <div className="truncate text-muted mt-0.5">💬 {p.first_comment}</div>
+      {st === 'posted' && p.permalink && <a className="text-accent-2" href={p.permalink} target="_blank" rel="noreferrer">Pin it in Instagram</a>}
+      {st === 'failed' && p.first_comment_error && <div className="text-bad truncate" title={p.first_comment_error}>{p.first_comment_error}</div>}
+    </div>
+  );
+}
+
+function FirstCommentDialog({ post, onClose }: { post: any; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [text, setText] = useState<string>(post.first_comment ?? '');
+  const live = post.status === 'published';
+  const save = useMutation({
+    mutationFn: () => api.put(`/posts/${post.id}/first-comment`, { text }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['posts'] });
+      toast.ok(live ? 'Posting the comment…' : text.trim() ? 'First comment saved' : 'First comment removed');
+      onClose();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  return (
+    <Modal open onClose={onClose} title="First comment" footer={<>
+      <button className="btn-outline" onClick={onClose}>Cancel</button>
+      <button className="btn-accent" disabled={save.isPending || (live && !text.trim())} onClick={() => save.mutate()}>{live ? 'Post comment now' : 'Save'}</button>
+    </>}>
+      <Field label="Comment" hint={live ? 'This post is already on Instagram, so the comment goes up right away and everyone can see it.' : 'igauto adds it right after the post goes live. Leave it empty to remove it.'}>
+        <textarea className="input" rows={3} maxLength={2200} value={text} onChange={(e) => setText(e.target.value)} />
+      </Field>
+      <p className="text-[11px] text-muted">Instagram's API can't pin comments. To pin it, open the post in the Instagram app, press and hold the comment (swipe left on iPhone) and tap the pin.</p>
     </Modal>
   );
 }

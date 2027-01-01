@@ -402,6 +402,7 @@ export async function apiRoutes(app: FastifyInstance) {
   app.get('/posts', async (req) => posts.listPosts(optUuid(q(req).account_id)));
   app.post('/posts', async (req) => posts.createPost(body(req)));
   app.post('/posts/:id/cancel', async (req) => posts.cancelPost(id(req)));
+  app.put('/posts/:id/first-comment', async (req) => posts.setFirstComment(id(req), (body(req) as any)?.text ?? null));
   app.post('/posts/:id/retry', async (req) => {
     const pid = id(req);
     const r = await sql`UPDATE scheduled_posts SET status = 'scheduled', error = NULL, scheduled_at = now(), updated_at = now()

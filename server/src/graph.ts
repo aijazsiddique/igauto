@@ -131,6 +131,11 @@ export class IgClient {
     return this.post(`${commentId}/replies`, undefined, { message });
   }
 
+  /** Comment on one of the account's own posts (Instagram has no API to pin it). */
+  commentOnMedia(mediaId: string, message: string) {
+    return this.post(`${mediaId}/comments`, undefined, { message });
+  }
+
   hideComment(commentId: string, hide: boolean) {
     return this.post(commentId, undefined, { hide });
   }

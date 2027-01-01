@@ -18,6 +18,8 @@ export const OUTGOING_EVENT_TYPES = [
   'flow.completed',
   'post.published',
   'post.failed',
+  'post.first_comment_posted',
+  'post.first_comment_failed',
   'account.connected',
   'account.token_error',
   'ai.replied',

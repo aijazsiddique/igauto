@@ -42,6 +42,10 @@ export interface MockGraph {
     extraViews: Record<string, number>;
     /** media id -> timestamp override */
     postedAt: Record<string, string>;
+    /** the next N comment posts fail with this error */
+    failComments?: { times: number; status: number; error: { message: string; code: number; error_subcode?: number } };
+    /** the next comment is created but the answer is an error (lost response) */
+    loseNextCommentResponse?: boolean;
   };
 }
 
@@ -151,6 +155,20 @@ export async function startMockGraph(port = 0): Promise<MockGraph> {
       return json(200, { id: pid });
     }
     if (parts[1] === 'content_publishing_limit') return json(200, { data: [{ quota_usage: 1, config: { quota_total: 100, quota_duration: 86400 } }] });
+    if (parts[1] === 'comments' && req.method === 'POST') {
+      const f = state.failComments;
+      if (f && f.times > 0) {
+        f.times--;
+        return json(f.status, { error: f.error });
+      }
+      const cid = `comment_${calls.length}`;
+      (state.comments[parts[0]!] ??= []).push({ id: cid, text: String(query.message ?? ''), username: state.username, timestamp: new Date().toISOString() });
+      if (state.loseNextCommentResponse) {
+        state.loseNextCommentResponse = false;
+        return json(500, { error: { message: 'An unexpected error has occurred. Please retry your request later.', code: 2 } });
+      }
+      return json(200, { id: cid });
+    }
     if (parts[1] === 'comments') {
       const list = state.comments[parts[0]!];
       if (!list) return json(200, { data: [{ id: 'c1', text: 'LINK please', username: 'fan1', timestamp: '2026-12-22T11:00:00+0000' }] });

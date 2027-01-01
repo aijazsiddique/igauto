@@ -4,11 +4,26 @@ import { HttpError } from '../util/errors.js';
 import { accountInWs } from '../context.js';
 import { RetryLater, enqueue, registerJob } from '../jobs.js';
 import { getAccount, clientFor, handleGraphError } from './accounts.js';
+import { GraphError } from '../graph.js';
 import { emit } from './events.js';
 import { logger } from '../logger.js';
 import { MediaProblem, mediaUrlsForPublish, resolvePostMedia } from './postMedia.js';
 
 export const POST_TYPES = ['image', 'carousel', 'reel', 'story_image', 'story_video'] as const;
+/** Instagram's comment length limit */
+export const FIRST_COMMENT_MAX = 2200;
+
+/** Trim and check a first comment; returns null when empty. */
+export function cleanFirstComment(text: unknown, postType: string): string | null {
+  if (text == null) return null;
+  const t = String(text).trim();
+  if (!t) return null;
+  if (postType.startsWith('story')) throw new HttpError(400, 'Stories have no comments, so a first comment only works on photo posts, carousels and reels');
+  if (t.length > FIRST_COMMENT_MAX) throw new HttpError(400, `The first comment can be up to ${FIRST_COMMENT_MAX} characters`);
+  const tags = t.match(/#[\p{L}\p{N}_]+/gu) ?? [];
+  if (tags.length > 30) throw new HttpError(400, 'Instagram allows up to 30 hashtags in a comment');
+  return t;
+}
 
 export const postInputSchema = z.object({
   account_id: z.string().uuid(),
@@ -22,6 +37,8 @@ export const postInputSchema = z.object({
   /** Instagram's "AI info" label (self-disclosure that the post was made or edited with AI) */
   is_ai_generated: z.boolean().default(false),
   scheduled_at: z.string().datetime({ offset: true }).optional(),
+  /** Comment igauto adds on the post right after it publishes (not for stories) */
+  first_comment: z.string().max(FIRST_COMMENT_MAX).optional(),
 });
 
 export async function listPosts(accountId?: string) {
@@ -41,12 +58,13 @@ export async function createPost(raw: unknown) {
   if (refs.length > 10) throw new HttpError(400, 'A post can have up to 10 media items');
   if (i.post_type === 'carousel' && refs.length < 2) throw new HttpError(400, 'A carousel needs 2 to 10 items');
   if (i.post_type !== 'carousel' && refs.length !== 1) throw new HttpError(400, 'This post type takes exactly one media item');
+  const firstComment = cleanFirstComment(i.first_comment, i.post_type);
   await getAccount(i.account_id);
   const when = i.scheduled_at ? new Date(i.scheduled_at) : new Date();
   const media = await resolvePostMedia(refs, i.post_type);
   const [row] = await sql`
-    INSERT INTO scheduled_posts (account_id, post_type, media_urls, media_ids, caption, share_to_feed, is_ai_generated, scheduled_at)
-    VALUES (${i.account_id}, ${i.post_type}, ${media.urls}, ${media.ids}, ${i.caption}, ${i.share_to_feed}, ${i.is_ai_generated}, ${when})
+    INSERT INTO scheduled_posts (account_id, post_type, media_urls, media_ids, caption, share_to_feed, is_ai_generated, scheduled_at, first_comment)
+    VALUES (${i.account_id}, ${i.post_type}, ${media.urls}, ${media.ids}, ${i.caption}, ${i.share_to_feed}, ${i.is_ai_generated}, ${when}, ${firstComment})
     RETURNING *`;
   await enqueue('post.publish', { postId: row!.id }, { runAt: when, maxAttempts: 3, dedupeKey: `post:${row!.id}` });
   return row!;
@@ -141,8 +159,11 @@ registerJob('post.publish', async ({ postId }, job) => {
         if (typeof m?.is_ai_generated === 'boolean') aiConfirmed = m.is_ai_generated;
       } catch {}
     }
-    await sql`UPDATE scheduled_posts SET status = 'published', ig_media_id = ${pub.id}, permalink = ${permalink}, ai_label_confirmed = ${aiConfirmed}, error = NULL, updated_at = now() WHERE id = ${postId}`;
-    await emit({ type: 'post.published', accountId: account.id, data: { post_id: postId, media_id: pub.id, permalink, is_ai_generated: post.is_ai_generated, ai_label_confirmed: aiConfirmed } });
+    const wantsComment = !!post.first_comment && !String(post.post_type).startsWith('story');
+    await sql`UPDATE scheduled_posts SET status = 'published', ig_media_id = ${pub.id}, permalink = ${permalink}, ai_label_confirmed = ${aiConfirmed}, error = NULL,
+      first_comment_status = ${wantsComment ? 'pending' : post.first_comment_status ?? null}, updated_at = now() WHERE id = ${postId}`;
+    if (wantsComment) await queueFirstComment(postId);
+    await emit({ type: 'post.published', accountId: account.id, data: { post_id: postId, media_id: pub.id, permalink, is_ai_generated: post.is_ai_generated, ai_label_confirmed: aiConfirmed, first_comment: wantsComment ? 'pending' : null } });
   } catch (err: any) {
     if (err instanceof RetryLater) throw err;
     await handleGraphError(account, err);
@@ -157,6 +178,87 @@ registerJob('post.publish', async ({ postId }, job) => {
     throw err;
   }
 });
+
+// ---------------- First comment ----------------
+
+const FIRST_COMMENT_ATTEMPTS = 6;
+
+async function queueFirstComment(postId: string) {
+  try {
+    await enqueue('post.first_comment', { postId }, { maxAttempts: FIRST_COMMENT_ATTEMPTS, dedupeKey: `first_comment:${postId}` });
+  } catch (err: any) {
+    // The post itself is published; never let the comment step turn it into a failure.
+    logger.error({ err: err?.message, postId }, 'could not queue first comment');
+    await sql`UPDATE scheduled_posts SET first_comment_status = 'failed', first_comment_error = ${'Could not queue the comment: ' + String(err?.message ?? err).slice(0, 500)} WHERE id = ${postId}`;
+  }
+}
+
+/** Is our comment already on the post? (a lost response must not lead to a second copy) */
+async function findOwnComment(client: ReturnType<typeof clientFor>, mediaId: string, username: string, text: string): Promise<string | null> {
+  try {
+    const r = await client.listComments(mediaId, 50);
+    const hit = (r?.data ?? []).find((c: any) => String(c.text ?? '').trim() === text && (!c.username || String(c.username).toLowerCase() === username.toLowerCase()));
+    return hit?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+registerJob('post.first_comment', async ({ postId }, job) => {
+  const [post] = await sql`SELECT * FROM scheduled_posts WHERE id = ${postId}`;
+  if (!post || post.status !== 'published' || post.first_comment_status !== 'pending' || !post.first_comment || !post.ig_media_id) return;
+  const account = await getAccount(post.account_id);
+  const client = clientFor(account);
+  const text = String(post.first_comment).trim();
+  await sql`UPDATE scheduled_posts SET first_comment_attempts = first_comment_attempts + 1 WHERE id = ${postId}`;
+  try {
+    let commentId = job.attempts > 1 ? await findOwnComment(client, post.ig_media_id, account.username, text) : null;
+    if (!commentId) commentId = String((await client.commentOnMedia(post.ig_media_id, text)).id ?? '') || null;
+    await sql`UPDATE scheduled_posts SET first_comment_status = 'posted', first_comment_id = ${commentId}, first_comment_error = NULL, first_comment_at = now(), updated_at = now() WHERE id = ${postId}`;
+    await emit({ type: 'post.first_comment_posted', accountId: account.id, data: { post_id: postId, media_id: post.ig_media_id, comment_id: commentId, permalink: post.permalink, text } });
+  } catch (err: any) {
+    await handleGraphError(account, err);
+    const message = String(err?.message ?? err).slice(0, 1000);
+    const final = job.attempts >= FIRST_COMMENT_ATTEMPTS || (err instanceof GraphError && err.isAuthError);
+    logger.warn({ err: message, postId, attempt: job.attempts }, 'first comment failed');
+    await sql`UPDATE scheduled_posts SET first_comment_status = ${final ? 'failed' : 'pending'}, first_comment_error = ${message}, updated_at = now() WHERE id = ${postId}`;
+    if (final) {
+      await emit({ type: 'post.first_comment_failed', accountId: account.id, data: { post_id: postId, media_id: post.ig_media_id, permalink: post.permalink, error: message } });
+      return;
+    }
+    throw err; // the job queue retries after 15 s, 30 s, 60 s, …
+  }
+});
+
+/**
+ * Set, change or remove the first comment of a post.
+ * Scheduled posts: saved for when the post goes out. Published posts whose comment is missing or failed: posted now.
+ */
+export async function setFirstComment(id: string, text: string | null | undefined) {
+  const [post] = await sql`SELECT * FROM scheduled_posts WHERE id = ${id} AND ${accountInWs('account_id')}`;
+  if (!post) throw new HttpError(404, 'Post not found');
+  const clean = cleanFirstComment(text, post.post_type);
+  if (['scheduled', 'publishing', 'failed'].includes(post.status)) {
+    if (post.status === 'publishing') throw new HttpError(409, 'The post is being published right now; try again in a minute');
+    const [row] = await sql`UPDATE scheduled_posts SET first_comment = ${clean}, first_comment_status = NULL, first_comment_error = NULL, updated_at = now() WHERE id = ${id} RETURNING *`;
+    return row!;
+  }
+  if (post.status === 'published') {
+    if (post.first_comment_status === 'posted') throw new HttpError(409, 'The first comment is already on this post. Edit or delete it in the Instagram app.');
+    const stuck = post.first_comment_status === 'pending' && Date.now() - new Date(post.updated_at).getTime() > 10 * 60_000;
+    if (post.first_comment_status === 'pending' && !stuck) throw new HttpError(409, 'The first comment is being posted right now');
+    if (!clean) {
+      const [row] = await sql`UPDATE scheduled_posts SET first_comment = NULL, first_comment_status = NULL, first_comment_error = NULL, updated_at = now() WHERE id = ${id} RETURNING *`;
+      return row!;
+    }
+    const [row] = await sql`UPDATE scheduled_posts SET first_comment = ${clean}, first_comment_status = 'pending', first_comment_error = NULL, updated_at = now()
+      WHERE id = ${id} AND status = 'published' AND (first_comment_status IS NULL OR first_comment_status = 'failed' OR (first_comment_status = 'pending' AND updated_at < now() - interval '10 minutes')) RETURNING *`;
+    if (!row) throw new HttpError(409, 'The first comment is being posted right now');
+    await queueFirstComment(id);
+    return row;
+  }
+  throw new HttpError(409, 'A cancelled post has no first comment');
+}
 
 export async function publishingLimit(accountId: string) {
   const a = await getAccount(accountId);
