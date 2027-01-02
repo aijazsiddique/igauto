@@ -17,6 +17,10 @@ import './services/tiktokPosts.js';
 import './services/tiktokInsights.js';
 import './services/tiktokComments.js';
 import './services/tiktokWebhooks.js';
+import './services/youtube.js';
+import './services/youtubePosts.js';
+import './services/youtubeInsights.js';
+import './services/youtubeComments.js';
 
 registerJob('maintenance.daily', async () => {
   await cleanupSessions();
@@ -51,6 +55,9 @@ async function main() {
     await enqueue('tiktok.refresh_tokens', {}, { delayMs: 7 * 60_000, dedupeKey: 'tiktok.refresh_tokens' });
     await enqueue('tiktok.insights.tick', {}, { delayMs: 12 * 60_000, dedupeKey: 'tiktok.insights.tick' });
     await enqueue('tiktok.comments.poll', {}, { delayMs: 8 * 60_000, dedupeKey: 'tiktok.comments.poll' });
+    await enqueue('youtube.refresh_tokens', {}, { delayMs: 9 * 60_000, dedupeKey: 'youtube.refresh_tokens' });
+    await enqueue('youtube.insights.tick', {}, { delayMs: 14 * 60_000, dedupeKey: 'youtube.insights.tick' });
+    await enqueue('youtube.comments.poll', {}, { delayMs: 11 * 60_000, dedupeKey: 'youtube.comments.poll' });
   }
   logger.info({ url: config.publicUrl }, 'igauto started');
   if (config.setupCode) {

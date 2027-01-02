@@ -31,6 +31,7 @@ import * as workspaces from '../services/workspaces.js';
 import * as abtests from '../services/abtests.js';
 import { pinterestApiRoutes } from './pinterest.js';
 import { tiktokApiRoutes } from './tiktok.js';
+import { youtubeApiRoutes } from './youtube.js';
 import { RequestContext, accountInWs, inWs, mainWorkspaceId, requireWs, runWithContext } from '../context.js';
 
 export type Principal =
@@ -127,6 +128,7 @@ export async function apiRoutes(app: FastifyInstance) {
 
   pinterestApiRoutes(app, { ownerOnly, isClient });
   tiktokApiRoutes(app, { ownerOnly, isClient });
+  youtubeApiRoutes(app, { ownerOnly, isClient });
 
   // ---------------- Settings ----------------
   app.get('/settings', async (req) => {

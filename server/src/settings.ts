@@ -129,6 +129,42 @@ export async function clearTikTokApp(): Promise<void> {
   await sql`DELETE FROM settings WHERE key = 'tiktok_app'`;
 }
 
+export interface YouTubeAppConfig {
+  clientId: string;
+  clientSecret: string;
+  /** optional API key: used for public data (competitor channels) so it works before any channel is connected */
+  apiKey: string | null;
+  /** most Data API units a day that auto-replies and other background work may use (the project has 10,000) */
+  dailyBudget: number;
+}
+
+type StoredYouTubeApp = { clientId: string; secretEnc: string; apiKeyEnc?: string | null; dailyBudget?: number };
+
+/** Google Cloud OAuth client (Web application) for YouTube, or null when not configured. */
+export async function getYouTubeApp(): Promise<YouTubeAppConfig | null> {
+  const raw = await getSetting<StoredYouTubeApp>('youtube_app');
+  if (!raw?.clientId || !raw.secretEnc) return null;
+  return { clientId: raw.clientId, clientSecret: decrypt(raw.secretEnc), apiKey: raw.apiKeyEnc ? decrypt(raw.apiKeyEnc) : null, dailyBudget: raw.dailyBudget ?? 8000 };
+}
+
+export async function saveYouTubeApp(patch: { clientId?: string; clientSecret?: string; apiKey?: string | null; dailyBudget?: number }): Promise<void> {
+  const existing = await getSetting<StoredYouTubeApp>('youtube_app');
+  const clientId = patch.clientId ?? existing?.clientId;
+  const secretEnc = patch.clientSecret ? encrypt(patch.clientSecret) : existing?.secretEnc;
+  if (!clientId) throw new HttpError(400, 'Client ID is required');
+  if (!secretEnc) throw new HttpError(400, 'Client secret is required');
+  await setSetting('youtube_app', {
+    clientId,
+    secretEnc,
+    apiKeyEnc: patch.apiKey === undefined ? (existing?.apiKeyEnc ?? null) : patch.apiKey ? encrypt(patch.apiKey) : null,
+    dailyBudget: patch.dailyBudget ?? existing?.dailyBudget ?? 8000,
+  });
+}
+
+export async function clearYouTubeApp(): Promise<void> {
+  await sql`DELETE FROM settings WHERE key = 'youtube_app'`;
+}
+
 export function urls() {
   return {
     webhookUrl: `${config.publicUrl}/webhooks/instagram`,
@@ -144,5 +180,6 @@ export function urls() {
     tiktokRedirectUrl: `${config.publicUrl}/oauth/tiktok/callback/`,
     tiktokWebhookUrl: `${config.publicUrl}/webhooks/tiktok`,
     tiktokMediaPrefix: `${config.publicUrl}/media/`,
+    youtubeRedirectUrl: `${config.publicUrl}/oauth/youtube/callback`,
   };
 }

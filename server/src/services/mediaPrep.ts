@@ -491,7 +491,7 @@ export async function prepareFile(input: string, mime: string, outBase: string):
 
 // ---------------------------------------------------------------- Instagram rules per post type
 
-export type PostKind = 'image' | 'carousel_item' | 'reel' | 'story_image' | 'story_video';
+export type PostKind = 'image' | 'carousel_item' | 'reel' | 'story_image' | 'story_video' | 'youtube_video' | 'youtube_thumbnail';
 
 /** Problems that would make Instagram refuse this media for this kind of post (empty = fine). */
 export function checkForPost(probe: Probe | null | undefined, mime: string, kind: PostKind): string[] {
@@ -513,6 +513,18 @@ export function checkForPost(probe: Probe | null | undefined, mime: string, kind
     case 'carousel_item':
       if (!isImg && !isVid) errs.push(`A carousel item must be a photo or a video, but this file is ${mime}`);
       break;
+    case 'youtube_video':
+      if (!isVid) errs.push(`A YouTube upload needs a video, but this file is ${mime}`);
+      break;
+    case 'youtube_thumbnail':
+      if (!['image/jpeg', 'image/png'].includes(mime)) errs.push(`A YouTube thumbnail must be a JPG or PNG image, but this file is ${mime}`);
+      break;
+  }
+  // YouTube has its own limits (checked here, not Instagram's)
+  if (kind === 'youtube_video' || kind === 'youtube_thumbnail') {
+    if (!errs.length && kind === 'youtube_thumbnail' && (probe?.size ?? 0) > 50 * MB) errs.push('YouTube thumbnails can be up to 50 MB');
+    if (!errs.length && kind === 'youtube_thumbnail' && probe?.width && probe.width < 640) errs.push(`The thumbnail is ${probe.width} px wide; YouTube wants at least 640 px (1280x720 is best)`);
+    return errs;
   }
   if (errs.length || !probe) return errs;
   if (isImg) {

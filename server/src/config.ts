@@ -40,6 +40,14 @@ export const config = {
   pinterestOauthBase: (process.env.PINTEREST_OAUTH_BASE_URL ?? 'https://www.pinterest.com').replace(/\/$/, ''),
   tiktokApiBase: (process.env.TIKTOK_API_BASE_URL ?? 'https://business-api.tiktok.com/open_api/v1.3').replace(/\/$/, ''),
   tiktokAuthBase: (process.env.TIKTOK_AUTH_BASE_URL ?? 'https://www.tiktok.com').replace(/\/$/, ''),
+  // YouTube Data API v3, YouTube Analytics API v2 and Google OAuth (each can point at a fake server in tests)
+  youtubeApiBase: (process.env.YOUTUBE_API_BASE_URL ?? 'https://www.googleapis.com/youtube/v3').replace(/\/$/, ''),
+  youtubeUploadBase: (process.env.YOUTUBE_UPLOAD_BASE_URL ?? 'https://www.googleapis.com/upload/youtube/v3').replace(/\/$/, ''),
+  youtubeAnalyticsBase: (process.env.YOUTUBE_ANALYTICS_BASE_URL ?? 'https://youtubeanalytics.googleapis.com/v2').replace(/\/$/, ''),
+  googleAuthBase: (process.env.GOOGLE_AUTH_BASE_URL ?? 'https://accounts.google.com').replace(/\/$/, ''),
+  googleTokenBase: (process.env.GOOGLE_TOKEN_BASE_URL ?? 'https://oauth2.googleapis.com').replace(/\/$/, ''),
+  // Largest video igauto uploads to YouTube (MB). Posting media itself is still limited by MAX_MEDIA_MB.
+  youtubeMaxVideoMb: Number(process.env.YOUTUBE_MAX_VIDEO_MB ?? 4096),
   runWorker: (process.env.RUN_WORKER ?? 'true') !== 'false',
   trustProxy: (process.env.TRUST_PROXY ?? 'true') !== 'false',
   logLevel: process.env.LOG_LEVEL ?? (nodeEnv === 'production' ? 'info' : 'debug'),

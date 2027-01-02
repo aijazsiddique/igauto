@@ -16,6 +16,8 @@ import { GraphError } from '../graph.js';
 import { clientFor, type IgAccountRow } from './accounts.js';
 import * as apify from './apify.js';
 import { inWs, requireWs } from '../context.js';
+import { publicReader } from './youtube.js';
+import { YouTubeError, bestThumb, explainYouTubeError, parseDuration } from '../youtubeApi.js';
 
 // ---------------------------------------------------------------- types & validation
 
@@ -27,6 +29,29 @@ export function normalizeUsername(raw: string): string | null {
   if (m) u = m[1]!;
   u = u.replace(/^@/, '').replace(/\/+$/, '').toLowerCase();
   return USERNAME_RE.test(u) && !/^\.|\.$|\.\./.test(u) ? u : null;
+}
+
+/**
+ * A YouTube channel given as @handle, a youtube.com/@handle or /channel/UC... link, or a channel id (UC + 22 characters).
+ * Handles are kept lowercase without the @; channel ids keep their case (the API needs it).
+ */
+export function normalizeYouTubeRef(raw: string): string | null {
+  let u = String(raw ?? '').trim();
+  const link = u.match(/youtube\.com\/(?:channel\/(UC[A-Za-z0-9_-]{22})|@([A-Za-z0-9._-]{3,30}))/i);
+  if (link) u = link[1] ?? `@${link[2]}`;
+  if (/^UC[A-Za-z0-9_-]{22}$/.test(u)) return u;
+  u = u.replace(/^@/, '').replace(/\/+$/, '').toLowerCase();
+  return /^[a-z0-9._-]{3,30}$/.test(u) ? u : null;
+}
+
+export function normalizeRef(raw: string, platform: string): string | null {
+  return platform === 'youtube' ? normalizeYouTubeRef(raw) : normalizeUsername(raw);
+}
+
+export function profileUrl(platform: string, username: string, channelId?: string | null) {
+  if (platform === 'youtube') return /^UC[A-Za-z0-9_-]{22}$/.test(username) ? `https://www.youtube.com/channel/${username}` : channelId && !username ? `https://www.youtube.com/channel/${channelId}` : `https://www.youtube.com/@${username}`;
+  if (platform === 'tiktok') return `https://www.tiktok.com/@${username}`;
+  return `https://www.instagram.com/${username}/`;
 }
 
 function isValidTimeZone(tz: string) {
@@ -59,8 +84,8 @@ export const nicheInput = z.object({
   min_post_age_hours: z.coerce.number().int().min(0).max(720).optional(),
   source_account_id: z.string().uuid().nullable().optional(),
   active: z.boolean().optional(),
-  /** instagram (default) or tiktok; fixed once the niche exists */
-  platform: z.enum(['instagram', 'tiktok']).optional(),
+  /** instagram (default), tiktok or youtube; fixed once the niche exists */
+  platform: z.enum(['instagram', 'tiktok', 'youtube']).optional(),
 });
 export type NicheInput = z.input<typeof nicheInput>;
 
@@ -88,7 +113,7 @@ export interface NicheRow {
   scan_message: string | null;
   last_scan_at: Date | null;
   next_scan_at: Date | null;
-  platform: 'instagram' | 'tiktok';
+  platform: 'instagram' | 'tiktok' | 'youtube';
 }
 
 interface CompetitorRow {
@@ -160,7 +185,7 @@ async function checkSourceAccount(id: string | null | undefined) {
 export async function createNiche(input: NicheInput, opts: { discover?: boolean; usernames?: string[]; trigger?: string } = {}) {
   const v = nicheInput.parse(input);
   const platform = v.platform ?? 'instagram';
-  if (platform === 'tiktok') v.source_account_id = null; // TikTok pages are read through Apify only
+  if (platform !== 'instagram') v.source_account_id = null; // TikTok pages are read through Apify, YouTube channels through the YouTube Data API
   await checkSourceAccount(v.source_account_id);
   const keywords = v.keywords?.length ? v.keywords : [v.name];
   const days = [...new Set(v.scan_days ?? [1, 4])].sort();
@@ -182,8 +207,9 @@ export async function createNiche(input: NicheInput, opts: { discover?: boolean;
 export async function updateNiche(id: string, input: Partial<NicheInput>) {
   const cur = await getNiche(id);
   const v = nicheInput.partial().parse(input);
-  if (v.platform && v.platform !== cur.platform) throw new HttpError(400, `This niche tracks ${cur.platform === 'tiktok' ? 'TikTok' : 'Instagram'} pages. Make a new niche for the other platform.`);
-  if (cur.platform === 'tiktok' && v.source_account_id) throw new HttpError(400, 'TikTok niches do not use an Instagram account');
+  const label = cur.platform === 'tiktok' ? 'TikTok pages' : cur.platform === 'youtube' ? 'YouTube channels' : 'Instagram pages';
+  if (v.platform && v.platform !== cur.platform) throw new HttpError(400, `This niche tracks ${label}. Make a new niche for the other platform.`);
+  if (cur.platform !== 'instagram' && v.source_account_id) throw new HttpError(400, `${cur.platform === 'tiktok' ? 'TikTok' : 'YouTube'} niches do not use an Instagram account`);
   await checkSourceAccount(v.source_account_id);
   const days = v.scan_days ? [...new Set(v.scan_days)].sort() : cur.scan_days;
   const hour = v.scan_hour ?? cur.scan_hour;
@@ -250,7 +276,9 @@ async function ownUsernames(platform: string) {
   const rows =
     platform === 'tiktok'
       ? await sql<{ u: string }[]>`SELECT lower(username) AS u FROM tiktok_accounts`
-      : await sql<{ u: string }[]>`SELECT lower(username) AS u FROM ig_accounts`;
+      : platform === 'youtube'
+        ? await sql<{ u: string }[]>`SELECT lower(handle) AS u FROM youtube_channels WHERE handle IS NOT NULL UNION SELECT channel_id FROM youtube_channels`
+        : await sql<{ u: string }[]>`SELECT lower(username) AS u FROM ig_accounts`;
   return new Set(rows.map((r) => r.u));
 }
 
@@ -263,12 +291,12 @@ export async function addCompetitors(nicheId: string, raw: string[], source = 'm
   const invalid: string[] = [];
   const skippedOwn: string[] = [];
   for (const r of raw.slice(0, 200)) {
-    const u = normalizeUsername(r);
+    const u = normalizeRef(r, niche.platform);
     if (!u) {
       if (String(r).trim()) invalid.push(String(r).trim().slice(0, 60));
       continue;
     }
-    if (own.has(u)) {
+    if (own.has(u) || own.has(u.toLowerCase())) {
       skippedOwn.push(u);
       continue;
     }
@@ -295,9 +323,9 @@ export async function deleteCompetitor(id: string) {
 }
 
 export async function resolveCompetitor(ref: string, nicheId?: string) {
-  const u = normalizeUsername(ref);
+  const u = (normalizeUsername(ref) ?? normalizeYouTubeRef(ref) ?? '').toLowerCase();
   const rows = await sql`
-    SELECT * FROM competitors WHERE (id::text = ${ref} OR lower(username) = ${u ?? ''})
+    SELECT * FROM competitors WHERE (id::text = ${ref} OR lower(username) = ${u} OR ig_user_id = ${ref.trim()})
       AND (${nicheId ?? null}::uuid IS NULL OR niche_id = ${nicheId ?? null}::uuid)
       AND niche_id IN (SELECT id FROM competitor_niches WHERE ${inWs('workspace_id')})
     ORDER BY created_at LIMIT 1`;
@@ -355,19 +383,32 @@ const MIN_BASELINE = 5;
 const BASELINE_POSTS = 50;
 
 /** Score every saved post of one competitor against its own median. */
-export async function rescoreCompetitor(competitorId: string, niche: Pick<NicheRow, 'outlier_threshold' | 'min_post_age_hours'>) {
-  const posts = await sql<{ id: string; posted_at: Date | null; engagement: number; view_count: number | null; is_outlier: boolean }[]>`
-    SELECT id, posted_at, engagement, view_count, is_outlier FROM competitor_posts
+export async function rescoreCompetitor(competitorId: string, niche: Pick<NicheRow, 'outlier_threshold' | 'min_post_age_hours'> & { platform?: string }) {
+  const posts = await sql<{ id: string; posted_at: Date | null; engagement: number; view_count: number | null; is_outlier: boolean; product_type: string | null }[]>`
+    SELECT id, posted_at, engagement, view_count, is_outlier, product_type FROM competitor_posts
     WHERE competitor_id = ${competitorId} ORDER BY posted_at DESC NULLS LAST LIMIT ${BASELINE_POSTS}`;
   const cutoff = Date.now() - niche.min_post_age_hours * 3600_000;
-  const mature = posts.filter((p) => !p.posted_at || new Date(p.posted_at).getTime() <= cutoff);
-  const engSamples = mature.map((p) => p.engagement);
-  const viewSamples = mature.filter((p) => p.view_count != null && p.view_count > 0).map((p) => p.view_count!);
-  const medEng = engSamples.length >= MIN_BASELINE ? median(engSamples) : null;
-  const medViews = viewSamples.length >= MIN_BASELINE ? median(viewSamples) : null;
+  // YouTube Shorts and long videos get very different views: each format is compared with its own median
+  const groupOf = (p: { product_type: string | null }) => (niche.platform === 'youtube' ? p.product_type ?? 'VIDEO' : 'all');
+  const baselines = new Map<string, { medEng: number | null; medViews: number | null }>();
+  for (const g of new Set(posts.map(groupOf))) {
+    const mature = posts.filter((p) => groupOf(p) === g && (!p.posted_at || new Date(p.posted_at).getTime() <= cutoff));
+    const engSamples = mature.map((p) => p.engagement);
+    const viewSamples = mature.filter((p) => p.view_count != null && p.view_count > 0).map((p) => p.view_count!);
+    baselines.set(g, {
+      medEng: engSamples.length >= MIN_BASELINE ? median(engSamples) : null,
+      medViews: viewSamples.length >= MIN_BASELINE ? median(viewSamples) : null,
+    });
+  }
+  const main = niche.platform === 'youtube'
+    ? [...baselines.entries()].sort((a, b) => posts.filter((p) => groupOf(p) === b[0]).length - posts.filter((p) => groupOf(p) === a[0]).length)[0]?.[1]
+    : baselines.get('all');
+  const medEng = main?.medEng ?? null;
+  const medViews = main?.medViews ?? null;
   const threshold = Number(niche.outlier_threshold);
   let outliers = 0;
   for (const p of posts) {
+    const { medEng, medViews } = baselines.get(groupOf(p)) ?? { medEng: null, medViews: null };
     // Score on views (Reels/videos) and on likes + comments; the higher one counts
     let metric: string | null = null;
     let score: number | null = null;
@@ -653,6 +694,7 @@ async function finishScanRow(id: string, s: Record<string, unknown>) {
 export async function runDiscovery(nicheId: string, trigger = 'manual') {
   const n = await getNiche(nicheId);
   if (n.platform === 'tiktok') return runTikTokDiscovery(n, trigger);
+  if (n.platform === 'youtube') return runYouTubeDiscovery(n, trigger);
   const scanId = await startScanRow(nicheId, 'discovery', trigger);
   await sql`UPDATE competitor_niches SET discovery_status = 'running', discovery_message = NULL WHERE id = ${nicheId}`;
   const stats = { status: 'done', profiles_checked: 0, competitors_added: 0, official_calls: 0, apify_runs: 0, apify_cost_usd: 0, message: '' as string };
@@ -837,6 +879,7 @@ export async function requestScan(nicheId: string, trigger = 'manual', opts: { d
 export async function runScan(nicheId: string, trigger = 'manual', onlyIds: string[] | null = null) {
   const n = await getNiche(nicheId);
   if (n.platform === 'tiktok') return runTikTokScan(n, trigger, onlyIds);
+  if (n.platform === 'youtube') return runYouTubeScan(n, trigger, onlyIds);
   const scanId = await startScanRow(nicheId, 'scan', trigger);
   await sql`UPDATE competitor_niches SET scan_status = 'running', scan_message = NULL WHERE id = ${nicheId}`;
   const stats = { status: 'done', profiles_checked: 0, posts_saved: 0, outliers_found: 0, official_calls: 0, apify_runs: 0, apify_cost_usd: 0, message: '' };
@@ -1252,6 +1295,250 @@ async function runTikTokScan(n: NicheRow, trigger: string, onlyIds: string[] | n
     return stats;
   } finally {
     stats.apify_cost_usd = Math.round(stats.apify_cost_usd * 10000) / 10000;
+    await finishScanRow(scanId, stats);
+    await sql`
+      UPDATE competitor_niches SET scan_status = ${stats.status === 'error' ? 'error' : 'done'}, scan_message = ${stats.message || null},
+        last_scan_at = now(), updated_at = now() WHERE id = ${nicheId}`;
+  }
+}
+
+// ---------------------------------------------------------------- YouTube (official YouTube Data API: public channel data, no Apify)
+
+function ytProfile(ch: any): ProfileData {
+  const st = ch?.statistics ?? {};
+  return {
+    ig_user_id: ch?.id ? String(ch.id) : null,
+    name: ch?.snippet?.title ?? null,
+    biography: ch?.snippet?.description ? String(ch.snippet.description).slice(0, 2000) : null,
+    website: null,
+    profile_picture_url: bestThumb(ch?.snippet?.thumbnails),
+    followers_count: st.hiddenSubscriberCount ? null : intOrNull(st.subscriberCount),
+    follows_count: null,
+    media_count: intOrNull(st.videoCount),
+    is_business: null,
+    category: ch?.snippet?.country ?? null,
+    is_private: false,
+  };
+}
+
+/** A competitor's video as a post. Shorts are told apart by length (YouTube's API has no Shorts flag for other channels). */
+export function ytPost(v: any): PostData | null {
+  if (!v?.id) return null;
+  const s = v.snippet ?? {};
+  const st = v.statistics ?? {};
+  const dur = parseDuration(v.contentDetails?.duration);
+  const type = v.liveStreamingDetails ? 'LIVE' : dur != null && dur <= 180 ? 'SHORT' : 'VIDEO';
+  const title = String(s.title ?? '');
+  const desc = String(s.description ?? '');
+  return {
+    key: String(v.id),
+    shortcode: String(v.id),
+    permalink: type === 'SHORT' ? `https://www.youtube.com/shorts/${v.id}` : `https://www.youtube.com/watch?v=${v.id}`,
+    media_type: 'VIDEO',
+    product_type: type,
+    caption: desc ? `${title}\n\n${desc.slice(0, 1500)}` : title,
+    posted_at: s.publishedAt ?? null,
+    like_count: intOrNull(st.likeCount),
+    comments_count: intOrNull(st.commentCount),
+    view_count: intOrNull(st.viewCount),
+    media_url: null,
+    thumbnail_url: bestThumb(s.thumbnails),
+    raw: { id: v.id, title, duration_s: dur, tags: s.tags ?? [], category_id: s.categoryId ?? null, hashtags: [], mentions: [], default_language: s.defaultAudioLanguage ?? s.defaultLanguage ?? null },
+  };
+}
+
+async function ytReader(n: NicheRow) {
+  const r = await publicReader(n.workspace_id);
+  if (!r) throw new HttpError(400, 'YouTube channels are read with the YouTube Data API: connect a YouTube channel (YouTube page) or add an API key in Settings > YouTube app');
+  return r;
+}
+
+async function runYouTubeDiscovery(n: NicheRow, trigger: string) {
+  const nicheId = n.id;
+  const scanId = await startScanRow(nicheId, 'discovery', trigger);
+  await sql`UPDATE competitor_niches SET discovery_status = 'running', discovery_message = NULL WHERE id = ${nicheId}`;
+  const stats = { status: 'done', profiles_checked: 0, competitors_added: 0, official_calls: 0, apify_runs: 0, apify_cost_usd: 0, message: '' as string };
+  try {
+    const [{ have }] = (await sql`SELECT count(*)::int AS have FROM competitors WHERE niche_id = ${nicheId} AND status <> 'paused'`) as any;
+    const needed = n.target_count - have;
+    if (needed <= 0) {
+      stats.message = `Already tracking ${have} of ${n.target_count} channels`;
+      return stats;
+    }
+    const reader = await ytReader(n);
+    const known = new Set((await sql<{ u: string; id: string | null }[]>`SELECT lower(username) AS u, ig_user_id AS id FROM competitors WHERE niche_id = ${nicheId}`).flatMap((r) => [r.u, r.id ?? '']));
+    const own = await ownUsernames('youtube');
+    const hits = new Map<string, { order: number; hits: number; source: string }>();
+    let order = 0;
+    const note = (id: string, source: string) => {
+      if (!id || known.has(id) || own.has(id)) return;
+      const h = hits.get(id);
+      if (h) h.hits++;
+      else hits.set(id, { order: order++, hits: 1, source });
+    };
+    // search.list has its own small daily limit (100 calls by default), so each term is one search
+    const after = new Date(Date.now() - 180 * 86400_000).toISOString();
+    const searches: { q: Record<string, any>; source: string }[] = [
+      ...n.keywords.slice(0, 5).map((kw) => ({ q: { q: kw, type: 'channel' }, source: 'yt_search_channel' })),
+      ...n.keywords.slice(0, 5).map((kw) => ({ q: { q: kw, type: 'video', order: 'viewCount', publishedAfter: after }, source: 'yt_search_video' })),
+      ...n.hashtags.slice(0, 5).map((tag) => ({ q: { q: `#${tag}`, type: 'video', order: 'viewCount', publishedAfter: after }, source: 'yt_hashtag' })),
+    ];
+    for (const s of searches) {
+      if (hits.size >= needed * 6) break;
+      try {
+        stats.official_calls++;
+        const r: any = await reader.run((c) => c.search(s.q));
+        for (const it of r.items ?? []) note(String(it.snippet?.channelId ?? it.id?.channelId ?? ''), s.source);
+      } catch (err) {
+        if (err instanceof YouTubeError && err.isQuota) {
+          stats.message = `${explainYouTubeError(err)} Search stopped early.`;
+          break;
+        }
+        throw err;
+      }
+    }
+    const ids = [...hits.entries()].sort((a, b) => b[1].hits - a[1].hits || a[1].order - b[1].order).map(([id]) => id);
+    const fits: { id: string; handle: string | null; profile: ProfileData; source: string }[] = [];
+    for (let i = 0; i < ids.length && fits.length < needed; i += 50) {
+      stats.official_calls++;
+      const r: any = await reader.run((c) => c.channels({ id: ids.slice(i, i + 50).join(','), part: 'snippet,statistics' }));
+      const byId = new Map<string, any>((r.items ?? []).map((ch: any) => [String(ch.id), ch]));
+      for (const id of ids.slice(i, i + 50)) {
+        const ch = byId.get(id);
+        if (!ch) continue;
+        stats.profiles_checked++;
+        const prof = ytProfile(ch);
+        const f = prof.followers_count;
+        if (f == null || f < n.min_followers || (n.max_followers != null && f > n.max_followers)) continue;
+        const handle = ch.snippet?.customUrl ? String(ch.snippet.customUrl).replace(/^@/, '').toLowerCase() : null;
+        if (handle && (own.has(handle) || known.has(handle))) continue;
+        fits.push({ id, handle, profile: prof, source: hits.get(id)!.source });
+      }
+    }
+    for (const c of fits.slice(0, needed)) {
+      const [row] = await sql<{ id: string }[]>`
+        INSERT INTO competitors (niche_id, username, source, ig_user_id) VALUES (${nicheId}, ${c.handle ?? c.id}, ${c.source}, ${c.id})
+        ON CONFLICT (niche_id, lower(username)) DO NOTHING RETURNING id`;
+      if (!row) continue;
+      await saveProfile(row.id, c.profile, 'official');
+      await sql`UPDATE competitors SET last_scanned_at = NULL WHERE id = ${row.id}`;
+      stats.competitors_added++;
+    }
+    const nowHave = have + stats.competitors_added;
+    const base = `Found ${stats.competitors_added} new YouTube channels; tracking ${nowHave} of ${n.target_count}`;
+    stats.message = [stats.message, nowHave >= n.target_count ? base : `${base}. Try more keywords, a lower minimum subscriber count, or add channels by hand.`].filter(Boolean).join(' ');
+    if (stats.competitors_added > 0) await requestScan(nicheId, trigger);
+    return stats;
+  } catch (err: any) {
+    stats.status = 'error';
+    stats.message = (err instanceof YouTubeError ? explainYouTubeError(err) : String(err?.message ?? err)).slice(0, 500);
+    logger.warn({ nicheId, err: stats.message }, 'youtube competitor discovery failed');
+    return stats;
+  } finally {
+    await finishScanRow(scanId, stats);
+    await sql`
+      UPDATE competitor_niches SET discovery_status = ${stats.status === 'error' ? 'error' : 'done'}, discovery_message = ${stats.message || null},
+        last_discovery_at = now(), updated_at = now() WHERE id = ${nicheId}`;
+  }
+}
+
+async function runYouTubeScan(n: NicheRow, trigger: string, onlyIds: string[] | null) {
+  const nicheId = n.id;
+  const scanId = await startScanRow(nicheId, 'scan', trigger);
+  await sql`UPDATE competitor_niches SET scan_status = 'running', scan_message = NULL WHERE id = ${nicheId}`;
+  const stats = { status: 'done', profiles_checked: 0, posts_saved: 0, outliers_found: 0, official_calls: 0, apify_runs: 0, apify_cost_usd: 0, message: '' };
+  const problems: string[] = [];
+  try {
+    const comps = await sql<(CompetitorRow & { ig_user_id: string | null })[]>`
+      SELECT id, niche_id, username, followers_count, status, ig_user_id FROM competitors
+      WHERE niche_id = ${nicheId} AND status <> 'paused' AND (${onlyIds}::uuid[] IS NULL OR id = ANY(${onlyIds}::uuid[]))
+      ORDER BY last_scanned_at NULLS FIRST, created_at`;
+    if (!comps.length) {
+      stats.message = 'No channels to scan yet. Add YouTube channels (@handle or link) or run Find competitors.';
+      return stats;
+    }
+    const reader = await ytReader(n);
+    // 1) channel ids: known ids, UC... given by hand, or look up the @handle
+    const idOf = new Map<string, string>();
+    for (const c of comps) {
+      const id = c.ig_user_id ?? (/^UC[A-Za-z0-9_-]{22}$/.test(c.username) ? c.username : null);
+      if (id) {
+        idOf.set(c.id, id);
+        continue;
+      }
+      stats.official_calls++;
+      const r: any = await reader.run((cl) => cl.channels({ forHandle: `@${c.username}`, part: 'id' }));
+      const found = r.items?.[0]?.id;
+      if (!found) {
+        await sql`UPDATE competitors SET status = 'not_found', status_message = 'No YouTube channel with this handle', updated_at = now() WHERE id = ${c.id}`;
+        problems.push(`@${c.username}: not found`);
+        continue;
+      }
+      idOf.set(c.id, String(found));
+      await sql`UPDATE competitors SET ig_user_id = ${String(found)} WHERE id = ${c.id}`;
+    }
+    // 2) channel details in batches of 50
+    const chans = new Map<string, any>();
+    const ids = [...new Set(idOf.values())];
+    for (let i = 0; i < ids.length; i += 50) {
+      stats.official_calls++;
+      const r: any = await reader.run((cl) => cl.channels({ id: ids.slice(i, i + 50).join(',') }));
+      for (const ch of r.items ?? []) chans.set(String(ch.id), ch);
+    }
+    // 3) latest uploads of each channel
+    for (const c of comps) {
+      const id = idOf.get(c.id);
+      if (!id) continue;
+      const ch = chans.get(id);
+      if (!ch) {
+        await sql`UPDATE competitors SET status = 'not_found', status_message = 'YouTube did not return this channel (closed or removed?)', updated_at = now() WHERE id = ${c.id}`;
+        problems.push(`${c.username}: not found`);
+        continue;
+      }
+      try {
+        const profile = ytProfile(ch);
+        await saveProfile(c.id, profile, 'official');
+        const uploads = ch.contentDetails?.relatedPlaylists?.uploads ?? `UU${id.slice(2)}`;
+        const vids: string[] = [];
+        let token: string | undefined;
+        while (vids.length < n.posts_per_scan) {
+          stats.official_calls++;
+          const r: any = await reader.run((cl) => cl.playlistItems(uploads, token, Math.min(50, n.posts_per_scan - vids.length)));
+          for (const it of r.items ?? []) if (it.contentDetails?.videoId) vids.push(String(it.contentDetails.videoId));
+          token = r.nextPageToken;
+          if (!token || !(r.items ?? []).length) break;
+        }
+        const posts: PostData[] = [];
+        for (let i = 0; i < vids.length; i += 50) {
+          stats.official_calls++;
+          const r: any = await reader.run((cl) => cl.videos(vids.slice(i, i + 50), 'snippet,contentDetails,statistics,liveStreamingDetails'));
+          for (const v of r.items ?? []) {
+            if ((v.snippet?.liveBroadcastContent ?? 'none') !== 'none') continue; // upcoming or live right now
+            const p = ytPost(v);
+            if (p) posts.push(p);
+          }
+        }
+        stats.posts_saved += await savePosts(c, profile.followers_count ?? c.followers_count, posts, 'official');
+        stats.profiles_checked++;
+      } catch (err) {
+        if (err instanceof YouTubeError && err.isQuota) {
+          problems.push(`${explainYouTubeError(err)} The other channels were not scanned.`);
+          break;
+        }
+        problems.push(`${c.username}: ${err instanceof YouTubeError ? explainYouTubeError(err) : (err as Error).message}`);
+      }
+    }
+    stats.outliers_found = await rescoreNiche(nicheId);
+    if (problems.length && stats.profiles_checked === 0) stats.status = 'error';
+    else if (problems.length) stats.status = 'partial';
+    stats.message = [`Scanned ${stats.profiles_checked} of ${comps.length} YouTube channels, ${stats.outliers_found} outlier videos`, ...problems].join('. ').slice(0, 1000);
+    return stats;
+  } catch (err: any) {
+    stats.status = 'error';
+    stats.message = (err instanceof YouTubeError ? explainYouTubeError(err) : String(err?.message ?? err)).slice(0, 500);
+    logger.warn({ nicheId, err: stats.message }, 'youtube competitor scan failed');
+    return stats;
+  } finally {
     await finishScanRow(scanId, stats);
     await sql`
       UPDATE competitor_niches SET scan_status = ${stats.status === 'error' ? 'error' : 'done'}, scan_message = ${stats.message || null},

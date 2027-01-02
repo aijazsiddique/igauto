@@ -35,6 +35,10 @@ import * as tiktok from './services/tiktok.js';
 import * as ttPosts from './services/tiktokPosts.js';
 import * as ttInsights from './services/tiktokInsights.js';
 import * as ttComments from './services/tiktokComments.js';
+import * as yt from './services/youtube.js';
+import * as ytPosts from './services/youtubePosts.js';
+import * as ytInsights from './services/youtubeInsights.js';
+import * as ytComments from './services/youtubeComments.js';
 import { FEATURED_INTERESTS, FEATURED_REGIONS, TREND_AGES, TREND_GENDERS, TREND_INTERESTS, TREND_REGIONS, TREND_TYPES } from './pinterestApi.js';
 
 export const FLOW_GUIDE = `
@@ -143,7 +147,7 @@ export function buildMcpServer(): McpServer {
     { name: 'igauto', version: '1.0.0' },
     {
       instructions:
-        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window. For content research, the competitor tracker tools (list_competitor_niches, list_competitors, get_outlier_posts) return competitor pages of a niche and their outlier posts with links. Pinterest: research_pinterest_trends and the trend tracker tools find rising search keywords, write_pin_copy drafts Pin titles and descriptions, schedule_pin publishes or schedules Pins, get_pinterest_analytics reports results. TikTok: schedule_tiktok_post publishes videos and photo posts, get_tiktok_account_insights and list_tiktok_video_insights report results, the tiktok comment and auto-reply tools manage comments (TikTok has no DM API for this kind of app), and competitor niches with platform "tiktok" track TikTok pages through Apify.',
+        'Tools to run Instagram DM and comment automation (like ManyChat) through the official Instagram API. Call get_flow_guide before building flows or automations. Respect the 24-hour messaging window. For content research, the competitor tracker tools (list_competitor_niches, list_competitors, get_outlier_posts) return competitor pages of a niche and their outlier posts with links. Pinterest: research_pinterest_trends and the trend tracker tools find rising search keywords, write_pin_copy drafts Pin titles and descriptions, schedule_pin publishes or schedules Pins, get_pinterest_analytics reports results. TikTok: schedule_tiktok_post publishes videos and photo posts, get_tiktok_account_insights and list_tiktok_video_insights report results, the tiktok comment and auto-reply tools manage comments (TikTok has no DM API for this kind of app), and competitor niches with platform "tiktok" track TikTok pages through Apify. YouTube: schedule_youtube_video uploads and schedules videos and Shorts, get_youtube_channel_insights / list_youtube_video_insights / get_youtube_video_insights report analytics (retention, traffic sources, audience), the youtube comment and auto-reply tools manage comments (YouTube has no DMs), and competitor niches with platform "youtube" track YouTube channels through the official YouTube Data API. YouTube calls use a daily Google quota: check get_youtube_quota before bulk work.',
     },
   );
   const t = server.registerTool.bind(server) as any;
@@ -295,7 +299,7 @@ export function buildMcpServer(): McpServer {
     description: 'Start tracking a niche on Instagram (default) or TikTok. igauto finds target_count competitor pages (needs Apify set up in Settings; neither Meta\'s nor TikTok\'s API can search by niche) and/or uses the usernames you give, then scans them on scan_days. Instagram scans use Meta\'s official Business Discovery API first; TikTok pages are read through Apify only (TikTok has no official API for other accounts).',
     inputSchema: {
       name: z.string().describe('Niche, e.g. "couples budgeting"'),
-      platform: z.enum(['instagram', 'tiktok']).optional().describe('Which platform\'s pages to track (default instagram). A niche tracks one platform.'),
+      platform: z.enum(['instagram', 'tiktok', 'youtube']).optional().describe('Which platform\'s pages to track (default instagram). A niche tracks one platform. YouTube niches use the official YouTube Data API (no Apify); give channels as @handle, channel link or UC... id.'),
       target_count: z.number().int().min(1).max(200).optional().describe('How many competitor pages to track (default 10)'),
       keywords: z.array(z.string()).optional().describe('Search terms for finding pages (default: the name)'),
       hashtags: z.array(z.string()).optional().describe('Hashtags whose post authors become candidates'),
@@ -324,7 +328,7 @@ export function buildMcpServer(): McpServer {
     wrap(async (a: any) => {
       const n = await competitors.resolveNiche(a.niche);
       const rows = await competitors.listCompetitors(n.id);
-      return rows.map((c: any) => ({ ...c, profile_url: `https://www.instagram.com/${c.username}/` }));
+      return rows.map((c: any) => ({ ...c, profile_url: competitors.profileUrl(n.platform, c.username, c.ig_user_id) }));
     }));
   t('add_competitors', { description: 'Add competitor pages to a niche by username or profile link, then scan them.', inputSchema: { niche: nicheRef, usernames: z.array(z.string()).min(1).max(100), scan: z.boolean().optional() } },
     wrap(async (a: any) => {
@@ -657,6 +661,94 @@ export function buildMcpServer(): McpServer {
     wrap(async (a: any) => { const { id, item_ids, ...rest } = a; return ttComments.updateAutomation(id, { ...rest, ...(item_ids ? { video_ids: item_ids } : {}) }); }));
   t('delete_tiktok_auto_reply', { description: 'Delete a TikTok comment auto-reply.', inputSchema: { id: z.string().uuid() } },
     wrap((a: any) => ttComments.deleteAutomation(a.id)));
+
+  // ---- YouTube ----
+  const ytChannelRef = z.string().describe('YouTube channel: id from list_youtube_channels, UC... channel id, @handle or title. Optional when the workspace has one channel.');
+  const ytCh = async (ref?: string) => yt.resolveChannel(ref ?? null);
+  const ytVideoId = z.string().regex(/^[A-Za-z0-9_-]{11}$/).describe('YouTube video id (11 characters, from the video link)');
+  t('list_youtube_channels', { description: 'Connected YouTube channels with subscribers, views, video count, login status and missing permissions.', inputSchema: {} },
+    wrap(() => yt.listChannels()));
+  t('sync_youtube_channel', { description: 'Refresh a YouTube channel (profile, counters, video list, analytics) from YouTube.', inputSchema: { channel: ytChannelRef.optional() } },
+    wrap(async (a: any) => yt.syncChannel((await ytCh(a.channel)).id)));
+  t('get_youtube_quota', { description: 'How much of the Google Cloud project\'s daily YouTube API quota igauto used today (uploads: 100 a day; searches: 100 a day; everything else shares 10,000 units: reading costs 1, a reply/moderation/thumbnail/update 50). Resets at midnight Pacific.', inputSchema: {} },
+    wrap(() => yt.quotaSummary()));
+  t('list_youtube_playlists', { description: 'The channel\'s playlists (id, title, visibility), for schedule_youtube_video playlist_id.', inputSchema: { channel: ytChannelRef.optional() } },
+    wrap(async (a: any) => yt.listPlaylists((await ytCh(a.channel)).id)));
+  t('list_youtube_categories', { description: 'YouTube video categories that can be chosen for uploads (id + name) in a region.', inputSchema: { region: z.string().length(2).optional().describe('Two-letter country code, default US') } },
+    wrap((a: any) => yt.listCategories(a.region ?? 'US')));
+  t('schedule_youtube_video', {
+    description: 'Upload a video (or Short) to a connected YouTube channel, now or scheduled. With scheduled_at, igauto uploads it right away as private and YouTube makes it PUBLIC at that time (YouTube scheduling always goes public). Without scheduled_at it is posted now with the chosen privacy (public, unlisted or private). Give the video as media_ids (upload_media / create_upload_link / import_media_from_url) or media_urls (igauto media links, Google Drive or Dropbox share links). Shorts: YouTube treats vertical or square videos up to 3 minutes as Shorts automatically; format "short" only checks that and gives /shorts/ links. made_for_kids is required (YouTube/COPPA: is the video made for children?). is_ai_generated sets YouTube\'s "altered or synthetic content" label. thumbnail (JPG/PNG, 1280x720 best, media id or link) needs a verified channel. first_comment is posted by the channel when the video goes live (YouTube\'s API can not pin it). Uses 1 of the 100 daily uploads.',
+    inputSchema: {
+      channel: ytChannelRef.optional(),
+      media_ids: z.array(z.string().uuid()).max(1).optional(),
+      media_urls: z.array(z.string()).max(1).optional(),
+      title: z.string().min(1).max(100),
+      description: z.string().max(5000).optional(),
+      tags: z.array(z.string()).max(60).optional().describe('Up to 500 characters in total'),
+      category_id: z.string().optional().describe('From list_youtube_categories (default 22, People & Blogs)'),
+      default_language: z.string().optional().describe('Language of title/description, e.g. en, hi'),
+      privacy: z.enum(ytPosts.PRIVACIES).optional().describe('For posting now (default public). Scheduled videos always go public.'),
+      made_for_kids: z.boolean().describe('Is this video made for kids? (required by YouTube)'),
+      is_ai_generated: z.boolean().optional().describe('Altered or synthetic content that looks real (YouTube label)'),
+      paid_promotion: z.boolean().optional().describe('Contains paid product placement, sponsorship or endorsement'),
+      format: z.enum(['short', 'video', 'auto']).optional(),
+      thumbnail: z.string().optional().describe('Custom thumbnail: media id or link (JPG/PNG)'),
+      playlist_id: z.string().optional().describe('Add to this playlist (list_youtube_playlists)'),
+      notify_subscribers: z.boolean().optional().describe('Default true'),
+      embeddable: z.boolean().optional(), public_stats: z.boolean().optional(), license: z.enum(['youtube', 'creativeCommon']).optional(),
+      scheduled_at: z.string().optional().describe('ISO time with offset, e.g. 2027-01-05T19:00:00+03:00. Omit to post now.'),
+      first_comment: z.string().max(ytPosts.YT_COMMENT_MAX).optional(),
+    },
+  }, wrap(async (a: any) => {
+    const ch = await ytCh(a.channel);
+    const { channel: _c, ...rest } = a;
+    return ytPosts.createYouTubePost({ ...rest, channel_id: ch.id, source: 'mcp' });
+  }));
+  t('list_youtube_posts', { description: 'YouTube uploads made through igauto (newest first): scheduled (waiting to upload), uploading, waiting (uploaded, scheduled on YouTube), published, failed, cancelled; with the video link, thumbnail/playlist/first comment status and YouTube\'s processing status.', inputSchema: { channel: ytChannelRef.optional(), status: z.enum(ytPosts.YT_POST_STATUSES).optional(), from: z.string().optional(), to: z.string().optional(), limit: z.number().int().min(1).max(500).optional() } },
+    wrap(async (a: any) => ytPosts.listYouTubePosts({ channelId: a.channel ? (await ytCh(a.channel)).id : undefined, status: a.status, from: a.from, to: a.to, limit: a.limit })));
+  t('update_youtube_post', { description: 'Change a YouTube post: title, description, tags, category, labels, first comment, or the time of a scheduled one. On a video already uploaded igauto updates it on YouTube (50 quota units).', inputSchema: { post_id: z.string().uuid(), title: z.string().max(100).optional(), description: z.string().max(5000).optional(), tags: z.array(z.string()).max(60).optional(), category_id: z.string().optional(), privacy: z.enum(ytPosts.PRIVACIES).optional(), made_for_kids: z.boolean().optional(), is_ai_generated: z.boolean().optional(), paid_promotion: z.boolean().optional(), scheduled_at: z.string().optional(), first_comment: z.string().max(ytPosts.YT_COMMENT_MAX).optional() } },
+    wrap(async (a: any) => { const { post_id, ...rest } = a; return ytPosts.updateYouTubePost(post_id, rest); }));
+  t('cancel_youtube_post', { description: 'Cancel a scheduled YouTube post. If the video is already uploaded and waiting on YouTube, the schedule is removed and it stays on the channel as private.', inputSchema: { post_id: z.string().uuid() } },
+    wrap((a: any) => ytPosts.cancelYouTubePost(a.post_id)));
+  t('retry_youtube_post', { description: 'Try a failed or cancelled YouTube post again (an upload that broke off continues where it stopped).', inputSchema: { post_id: z.string().uuid(), scheduled_at: z.string().optional() } },
+    wrap((a: any) => ytPosts.retryYouTubePost(a.post_id, a.scheduled_at)));
+  t('delete_youtube_post', { description: 'Remove a YouTube post from igauto. With from_youtube=true the video is also DELETED FROM YOUTUBE permanently (views, comments and all); only do that when the owner asked for it.', inputSchema: { post_id: z.string().uuid(), from_youtube: z.boolean().optional() } },
+    wrap((a: any) => ytPosts.deleteYouTubePost(a.post_id, { fromYouTube: !!a.from_youtube })));
+  t('set_youtube_first_comment', { description: 'Set, change or remove (empty text) the first comment of a YouTube post; on a published video without one it is posted now.', inputSchema: { post_id: z.string().uuid(), text: z.string().max(ytPosts.YT_COMMENT_MAX) } },
+    wrap((a: any) => ytPosts.setYouTubeFirstComment(a.post_id, a.text || null)));
+  t('get_youtube_channel_insights', { description: 'YouTube channel analytics per day and in total (up to 365 days): views, engaged views, watch hours, average view duration and percentage, subscribers gained/lost, likes, comments, shares, playlist adds, views split by Shorts / videos / live, plus audience of the last 28 days (age and gender, countries, traffic sources, subscribed vs not, thumbnail impressions and click rate when available). Analytics are 48-72 hours behind.', inputSchema: { channel: ytChannelRef.optional(), days: z.number().int().min(1).max(365).optional(), refresh: z.boolean().optional().describe('read YouTube now instead of the last sync') } },
+    wrap(async (a: any) => ytInsights.channelInsights((await ytCh(a.channel)).id, { days: a.days, refresh: a.refresh })));
+  t('list_youtube_video_insights', { description: 'The channel\'s videos with live views, likes, comments and lifetime analytics (engaged views, watch minutes, average view duration, average percentage watched, subscribers gained, shares), whether it is a Short, and rates (like/comment/share %, subscribers per 1000 views, views per hour).', inputSchema: { channel: ytChannelRef.optional(), type: z.enum(['all', 'shorts', 'videos', 'live']).optional(), sort: z.enum(['recent', 'views', 'likes', 'watch', 'retention', 'subscribers']).optional(), limit: z.number().int().min(1).max(200).optional(), refresh: z.boolean().optional() } },
+    wrap(async (a: any) => ytInsights.listVideoInsights((await ytCh(a.channel)).id, { type: a.type, sort: a.sort, limit: a.limit, refresh: a.refresh })));
+  t('get_youtube_video_insights', { description: 'Every metric YouTube gives for one of the channel\'s videos: totals, audience retention curve (share of viewers still watching at each point, and compared with similar videos), traffic sources (Shorts feed, browse, search, suggested, external ...), countries, age and gender, subscribed vs not, daily views, thumbnail reach when available, and igauto\'s views-over-time snapshots.', inputSchema: { channel: ytChannelRef.optional(), video_id: ytVideoId, refresh: z.boolean().optional() } },
+    wrap(async (a: any) => ytInsights.videoInsights((await ytCh(a.channel)).id, a.video_id, { refresh: a.refresh })));
+  t('list_youtube_comments', { description: 'Comments on the channel\'s videos that igauto has seen (newest first, checked every 10 minutes), with whether they were answered and their moderation state (published, heldForReview, rejected). moderation="heldForReview" lists comments YouTube held. Give video_id and fetch=true to read a video\'s comments from YouTube now; check=true reads the channel\'s newest comments now.', inputSchema: { channel: ytChannelRef.optional(), video_id: ytVideoId.optional(), fetch: z.boolean().optional(), check: z.boolean().optional(), held: z.boolean().optional().describe('with fetch: read the held-for-review comments'), moderation: z.enum(['published', 'heldForReview', 'rejected']).optional(), unanswered: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional() } },
+    wrap(async (a: any) => {
+      const ch = await ytCh(a.channel);
+      if (a.fetch) {
+        if (!a.video_id) throw new Error('Give video_id to fetch comments from YouTube');
+        return ytComments.fetchVideoComments(ch.id, a.video_id, { limit: a.limit, held: a.held });
+      }
+      if (a.check) await ytComments.checkCommentsNow(ch.id);
+      return ytComments.listRecentComments({ channelId: ch.id, videoId: a.video_id, limit: a.limit, unanswered: a.unanswered, moderation: a.moderation });
+    }));
+  t('reply_to_youtube_comment', { description: 'Reply publicly, as the channel, to a comment on its video (50 quota units). Vary the wording: YouTube may hold repeated identical replies as spam.', inputSchema: { channel: ytChannelRef.optional(), comment_id: z.string(), text: z.string().min(1).max(ytComments.YT_REPLY_MAX) } },
+    wrap(async (a: any) => ytComments.replyToComment((await ytCh(a.channel)).id, a.comment_id, a.text)));
+  t('comment_on_youtube_video', { description: 'Post a new top-level comment, as the channel, on one of its videos (public; YouTube\'s API can not pin it).', inputSchema: { channel: ytChannelRef.optional(), video_id: ytVideoId, text: z.string().min(1).max(ytComments.YT_REPLY_MAX) } },
+    wrap(async (a: any) => ytComments.commentOnVideo((await ytCh(a.channel)).id, a.video_id, a.text)));
+  t('moderate_youtube_comment', { description: 'Moderate a comment on the channel\'s video: approve (make public, e.g. a held comment), hold (for review), hide (remove from the video), hide_and_ban (hide and hide the author on the channel from now on), or delete one of the channel\'s own comments.', inputSchema: { channel: ytChannelRef.optional(), comment_id: z.string(), action: z.enum(ytComments.MODERATION_ACTIONS) } },
+    wrap(async (a: any) => ytComments.moderateComment((await ytCh(a.channel)).id, a.comment_id, a.action)));
+  t('list_youtube_auto_replies', { description: 'YouTube comment auto-replies and auto-moderation rules, with how often each fired.', inputSchema: { channel: ytChannelRef.optional() } },
+    wrap(async (a: any) => ytComments.listAutomations(a.channel ? (await ytCh(a.channel)).id : undefined)));
+  t('create_youtube_auto_reply', { description: 'Act automatically on new comments on the channel\'s videos that match keywords (or any comment): reply publicly (one of the replies at random; {name} is filled in) and/or moderate (hold for review, hide, hide and ban). YouTube has no DMs, so the reply is public. Only comments made after the rule is created are handled, once per person by default. Each reply or moderation costs 50 quota units; rules stop for the day at the daily budget (Settings > YouTube app).', inputSchema: { name: z.string().min(1).max(80), channel: ytChannelRef.optional().describe('Leave out for all channels of the workspace'), match_type: z.enum(['contains', 'exact', 'any']).optional(), keywords: z.array(z.string()).max(30).optional(), video_ids: z.array(ytVideoId).max(50).optional().describe('Only these videos (default: every video)'), replies: z.array(z.string().min(1).max(ytComments.YT_REPLY_MAX)).max(10).optional(), moderation: z.enum(['none', 'hold', 'hide', 'hide_and_ban']).optional(), once_per_user: z.boolean().optional(), active: z.boolean().optional() } },
+    wrap(async (a: any) => {
+      const { channel, ...rest } = a;
+      return ytComments.createAutomation({ ...rest, channel_id: channel ? (await ytCh(channel)).id : null });
+    }));
+  t('update_youtube_auto_reply', { description: 'Change or pause (active=false) a YouTube comment auto-reply.', inputSchema: { id: z.string().uuid(), name: z.string().max(80).optional(), match_type: z.enum(['contains', 'exact', 'any']).optional(), keywords: z.array(z.string()).max(30).optional(), video_ids: z.array(ytVideoId).max(50).optional(), replies: z.array(z.string().min(1).max(ytComments.YT_REPLY_MAX)).max(10).optional(), moderation: z.enum(['none', 'hold', 'hide', 'hide_and_ban']).optional(), once_per_user: z.boolean().optional(), active: z.boolean().optional() } },
+    wrap(async (a: any) => { const { id, ...rest } = a; return ytComments.updateAutomation(id, rest); }));
+  t('delete_youtube_auto_reply', { description: 'Delete a YouTube comment auto-reply.', inputSchema: { id: z.string().uuid() } },
+    wrap((a: any) => ytComments.deleteAutomation(a.id)));
 
   return server;
 }

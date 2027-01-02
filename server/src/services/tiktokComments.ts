@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { sql } from '../db.js';
 import { HttpError } from '../util/errors.js';
+import { onlyGiven } from '../util/patch.js';
 import { inWs, requireWs } from '../context.js';
 import { enqueue, registerJob } from '../jobs.js';
 import { logger } from '../logger.js';
@@ -197,7 +198,7 @@ export async function updateAutomation(id: string, raw: unknown) {
   const cur: any = await getAutomation(id);
   const p = automationInput.partial().safeParse(raw ?? {});
   if (!p.success) throw new HttpError(400, 'Invalid auto-reply', p.error.issues.slice(0, 10));
-  const merged = { ...cur, ...Object.fromEntries(Object.entries(p.data).filter(([, v]) => v !== undefined)) } as any;
+  const merged = { ...cur, ...onlyGiven(p.data, raw) } as any;
   validate(merged);
   if (merged.account_id) await getTikTokAccount(merged.account_id);
   const [row] = await sql`

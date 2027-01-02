@@ -138,7 +138,9 @@ export async function listPostingMedia(opts: { limit?: number; status?: string }
 /** Posts still waiting to publish that use this media */
 async function pendingPostsUsing(id: string) {
   return sql<{ id: string; scheduled_at: Date }[]>`
-    SELECT id, scheduled_at FROM scheduled_posts WHERE ${id}::uuid = ANY(media_ids) AND status IN ('scheduled', 'publishing')`;
+    SELECT id, scheduled_at FROM scheduled_posts WHERE ${id}::uuid = ANY(media_ids) AND status IN ('scheduled', 'publishing')
+    UNION ALL
+    SELECT id, scheduled_at FROM youtube_posts WHERE (${id}::uuid = ANY(media_ids) OR thumbnail_media_id = ${id}::uuid) AND status IN ('scheduled', 'uploading')`;
 }
 
 export async function deletePostingMedia(id: string) {
@@ -475,6 +477,12 @@ registerJob('media.cleanup', async () => {
         UNION ALL
         SELECT media_ids, CASE status WHEN 'processing' THEN 'publishing' WHEN 'sent_to_inbox' THEN 'published' ELSE status END, updated_at
         FROM tiktok_posts WHERE media_ids IS NOT NULL
+        UNION ALL
+        -- YouTube: "waiting" = uploaded and scheduled on YouTube (YouTube has its copy); the thumbnail is set right after upload
+        SELECT media_ids || CASE WHEN thumbnail_media_id IS NULL THEN '{}'::uuid[] ELSE ARRAY[thumbnail_media_id] END,
+          CASE WHEN status = 'uploading' OR (status IN ('waiting', 'published') AND thumbnail_status = 'pending') THEN 'publishing'
+               WHEN status = 'waiting' THEN 'published' ELSE status END, updated_at
+        FROM youtube_posts WHERE media_ids IS NOT NULL OR thumbnail_media_id IS NOT NULL
       )
       SELECT m.id, m.stored_name FROM media_files m
       WHERE m.auto_delete

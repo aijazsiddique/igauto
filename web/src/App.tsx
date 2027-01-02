@@ -27,6 +27,7 @@ import { GiveawaysPage } from './pages/Giveaways';
 import { AbTestsPage } from './pages/AbTests';
 import { PinterestPage } from './pages/Pinterest';
 import { TikTokPage } from './pages/TikTok';
+import { YouTubePage } from './pages/YouTube';
 import { WorkspaceProvider } from './lib/workspace';
 
 export function App() {
@@ -79,6 +80,7 @@ export function App() {
           <Route path="/post-insights" element={<PostInsightsPage />} />
           <Route path="/competitors" element={<CompetitorsPage />} />
           <Route path="/tiktok" element={<TikTokPage />} />
+          <Route path="/youtube" element={<YouTubePage />} />
           <Route path="/scripts" element={<ScriptsPage />} />
           <Route path="/pinterest" element={<PinterestPage />} />
           <Route path="/ai" element={<AiAssistantPage />} />

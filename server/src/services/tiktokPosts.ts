@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { sql } from '../db.js';
 import { HttpError } from '../util/errors.js';
+import { onlyGiven } from '../util/patch.js';
 import { inWs, requireWs } from '../context.js';
 import { RetryLater, enqueue, registerJob } from '../jobs.js';
 import { getTikTokApp, urls } from '../settings.js';
@@ -170,7 +171,7 @@ export async function updateTikTokPost(id: string, raw: unknown) {
   if (post.status !== 'scheduled') throw new HttpError(409, `Only scheduled posts can be changed (this one is ${post.status})`);
   const p = tiktokPostInput.partial().omit({ account_id: true, media_urls: true, media_ids: true, post_type: true, source: true }).safeParse(raw ?? {});
   if (!p.success) throw new HttpError(400, 'Invalid change', p.error.issues.slice(0, 10));
-  const i = p.data;
+  const i = onlyGiven(p.data, raw);
   const merged = {
     ...post,
     caption: i.caption ?? post.caption,

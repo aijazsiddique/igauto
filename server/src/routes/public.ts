@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { sql } from '../db.js';
 import { hmacSha256Hex, randomToken, safeEqual } from '../crypto.js';
-import { getMetaApp, getPinterestApp, getTikTokApp, urls } from '../settings.js';
+import { getMetaApp, getPinterestApp, getTikTokApp, getYouTubeApp, urls } from '../settings.js';
+import { connectWithCode as connectYouTubeWithCode } from '../services/youtube.js';
+import { buildGoogleAuthorizeUrl } from '../youtubeApi.js';
 import { buildTikTokAuthorizeUrl, connectTikTokWithCode } from '../services/tiktok.js';
 import { parseJsonSafe } from '../tiktokApi.js';
 import { enqueue } from '../jobs.js';
@@ -250,6 +252,46 @@ export async function publicRoutes(app: FastifyInstance) {
   app.get('/oauth/tiktok/callback/', tiktokCallback);
   app.get('/oauth/tiktok/callback', tiktokCallback);
 
+  // ---------------- YouTube OAuth (Google OAuth 2.0, Web application client) ----------------
+  app.get('/oauth/youtube/start', async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return reply.redirect('/login');
+    const yt = await getYouTubeApp();
+    if (!yt) return reply.redirect('/youtube?tab=channels&error=' + encodeURIComponent('Add your Google OAuth client ID and secret in Settings > YouTube app first'));
+    let workspaceId = user.workspace_id ?? (await mainWorkspaceId());
+    const wanted = String((req.query as any)?.workspace ?? '');
+    if (!user.workspace_id && /^[0-9a-f-]{36}$/i.test(wanted)) {
+      const [w] = await sql<{ id: string }[]>`SELECT id FROM workspaces WHERE id = ${wanted}`;
+      if (w) workspaceId = w.id;
+    }
+    const state = randomToken(24);
+    await sql`INSERT INTO oauth_states (state, user_id, workspace_id, provider) VALUES (${state}, ${user.id}, ${workspaceId}, 'youtube')`;
+    return reply.redirect(buildGoogleAuthorizeUrl(yt.clientId, urls().youtubeRedirectUrl, state));
+  });
+
+  app.get('/oauth/youtube/callback', async (req, reply) => {
+    const qy = req.query as any;
+    const back = (params: Record<string, string>) => reply.redirect('/youtube?' + new URLSearchParams({ tab: 'channels', ...params }).toString());
+    if (qy.error) {
+      const reason = String(qy.error_description ?? qy.error);
+      return back({ error: /denied|cancel/i.test(String(qy.error)) ? 'The Google login was cancelled.' : `Google refused the login: ${reason}` });
+    }
+    const state = String(qy.state ?? '');
+    const rows = await sql<{ user_id: string; workspace_id: string }[]>`
+      DELETE FROM oauth_states WHERE state = ${state} AND provider = 'youtube' AND created_at > now() - interval '30 minutes'
+      RETURNING user_id, workspace_id`;
+    if (!rows.length) return back({ error: 'Login link expired or invalid. Please try connecting again.' });
+    const code = String(qy.code ?? '');
+    if (!code) return back({ error: 'Google did not send a login code back.' });
+    try {
+      const ch = await connectYouTubeWithCode(code, rows[0]!.workspace_id);
+      return back({ connected: ch.title || 'YouTube channel', workspace: rows[0]!.workspace_id });
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'youtube oauth callback failed');
+      return back({ error: `Could not connect: ${err.message}` });
+    }
+  });
+
   // ---------------- TikTok webhooks (post publishing + comments) ----------------
   app.post('/webhooks/tiktok', { config: { rateLimit: false } }, async (req, reply) => {
     const tt = await getTikTokApp();
@@ -358,24 +400,26 @@ export async function publicRoutes(app: FastifyInstance) {
   app.get('/privacy', async (_req, reply) => {
     const host = new URL(config.publicUrl).host;
     reply.type('text/html').send(page(`Privacy policy – ${host}`, `<h1>Privacy policy</h1>
-<p><strong>${host}</strong> ("igauto") is a private tool its owner uses to manage their own Instagram professional accounts, Pinterest accounts and TikTok accounts through the official Instagram API (Meta), the official Pinterest API and TikTok API for Business. It is not offered to the public.</p>
+<p><strong>${host}</strong> ("igauto") is a private tool its owner uses to manage their own Instagram professional accounts, Pinterest accounts, TikTok accounts and YouTube channels through the official Instagram API (Meta), the official Pinterest API, TikTok API for Business and the YouTube API Services. It is not offered to the public.</p>
 <h2>Instagram</h2>
 <p>When you message, comment on or mention a connected Instagram account, we receive your Instagram-scoped ID, username, name, profile picture and the content of the interaction from Meta, so the account owner can reply to you and run automated replies you asked for (for example by commenting a keyword).</p>
 <h2>Pinterest</h2>
 <p>When the account owner connects a Pinterest account, igauto receives an access token from Pinterest with the permissions they approve (reading the account profile, boards and Pins, creating boards and Pins, and reading analytics). igauto uses it only to publish the Pins the owner schedules, list their boards, show Pinterest Trends keyword data and show analytics for their own account. igauto does not collect information about other Pinterest users. Tokens are stored encrypted and can be removed at any time by disconnecting the account in igauto or removing the app in Pinterest's settings (Security and logins &gt; Apps).</p>
 <h2>TikTok</h2>
 <p>When the account owner connects a TikTok account, igauto receives access tokens from TikTok with the permissions they approve (reading the account profile and statistics, reading their own posts and post insights, publishing posts, and reading and replying to comments on their own posts). igauto uses them only to publish the posts the owner schedules, show insights for their own account and posts, and let the owner read, reply to and moderate comments on their own posts, including automatic public replies the owner sets up. When you comment on a connected account's TikTok post, igauto receives your comment, your TikTok username and display name from TikTok for that purpose. igauto does not download or re-publish TikTok videos and does not collect data about other TikTok accounts through TikTok's API. Tokens are stored encrypted and can be removed at any time by disconnecting the account in igauto or removing the app in TikTok's settings (Settings and privacy &gt; Security &gt; Manage app permissions).</p>
+<h2>YouTube</h2>
+<p>igauto uses the YouTube API Services. When the account owner connects a YouTube channel with their Google account, igauto receives tokens from Google with the permissions they approve (managing their YouTube channel and reading its YouTube Analytics). igauto uses them only to upload and schedule the videos the owner chooses, set thumbnails and playlists, show analytics for their own channel and videos, and let the owner read, reply to and moderate comments on their own videos, including automatic replies the owner sets up. When you comment on a connected channel's video, igauto receives your comment, your YouTube channel name and picture from YouTube for that purpose. For competitor research the owner can look at other channels' public information (channel name, subscriber count and public videos with their view, like and comment counts) through the YouTube Data API. By using these features you also agree to the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>; Google's use of data is described in the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>. Tokens are stored encrypted. The owner can disconnect a channel in igauto at any time, or remove igauto's access in their Google account at <a href="https://security.google.com/settings/security/permissions">security.google.com/settings/security/permissions</a>; disconnecting deletes the stored tokens and the channel's stored data, and stored YouTube data is refreshed regularly and not kept longer than needed.</p>
 <h2>How data is used</h2>
 <p>Data is used only to provide these features to the account owner. It is not sold, used for advertising, or shared with third parties, except services the account owner configures to process content on their behalf (for example an AI provider that writes draft captions).</p>
 <h2>Retention and deletion</h2>
 <p>Data is kept while the account owner uses this tool. Disconnecting an account deletes its stored tokens, boards, scheduled posts and Pins, comments and statistics. To ask for your data to be deleted, send a direct message saying "delete my data" to the Instagram account you interacted with, or contact the owner of this site.</p>
-<p>Last updated: 1 January 2027.</p>`));
+<p>Last updated: 2 January 2027.</p>`));
   });
 
   app.get('/terms', async (_req, reply) => {
     const host = new URL(config.publicUrl).host;
     reply.type('text/html').send(page(`Terms of use – ${host}`, `<h1>Terms of use</h1>
-<p><strong>${host}</strong> is a private tool for its owner and the people they invite. By using it you agree to use it only with accounts you own or manage, and to follow Instagram's, Pinterest's and TikTok's own terms, developer policies and community guidelines.</p>
+<p><strong>${host}</strong> is a private tool for its owner and the people they invite. By using it you agree to use it only with accounts you own or manage, and to follow Instagram's, Pinterest's, TikTok's and YouTube's own terms (including the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>), developer policies and community guidelines.</p>
 <p>The tool is provided as is, without warranty. Content you publish through it is your responsibility.</p>
 <p>See also the <a href="/privacy">privacy policy</a>.</p>`));
   });

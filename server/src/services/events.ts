@@ -40,6 +40,13 @@ export const OUTGOING_EVENT_TYPES = [
   'tiktok.comment',
   'tiktok.comment_replied',
   'tiktok.token_error',
+  'youtube.video_uploaded',
+  'youtube.post_published',
+  'youtube.post_failed',
+  'youtube.first_comment_posted',
+  'youtube.comment',
+  'youtube.comment_replied',
+  'youtube.token_error',
 ] as const;
 
 export interface EventInput {

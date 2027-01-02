@@ -438,6 +438,13 @@ test('Comments: inbox, reply, hide; auto-replies fire once on new matching comme
   const t2 = await tool('create_tiktok_auto_reply', { name: 'Any', match_type: 'any', replies: ['Thank you!'] });
   assert.equal(t2.isError, false, t2.text);
   assert.match(t2.data.note, /spam/);
+  // pausing a keyword auto-reply keeps its keywords and settings (defaults must not overwrite them)
+  const kw = t.data.find((a: any) => a.match_type === 'contains');
+  const paused = await tool('update_tiktok_auto_reply', { id: kw.id, active: false });
+  assert.equal(paused.isError, false, paused.text);
+  assert.deepEqual(paused.data.keywords, kw.keywords);
+  assert.equal(paused.data.match_type, 'contains');
+  assert.equal(paused.data.once_per_user, kw.once_per_user);
 });
 
 test('MCP: schedule_tiktok_post and list_tiktok_posts work through the agent key', async () => {
